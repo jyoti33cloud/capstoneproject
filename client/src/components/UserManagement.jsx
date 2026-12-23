@@ -33,10 +33,6 @@ export default function UserManagement() {
     searchUser: ''
   });
 
-  // Password reset
-  const [resetPasswordUser, setResetPasswordUser] = useState(null);
-  const [tempPassword, setTempPassword] = useState('');
-
   useEffect(() => {
     if (activeTab === 'view') {
       fetchUsers();
@@ -112,17 +108,6 @@ export default function UserManagement() {
       fetchUsers();
     } catch (err) {
       alert(' Failed to change role');
-    }
-  }
-
-  async function handleResetPassword(userId) {
-    try {
-      const { data } = await api.put(`/admin/users/${userId}/reset-password`);
-      setResetPasswordUser(data.user);
-      setTempPassword(data.temporary_password);
-      alert(' Password reset. Share temporary password: ' + data.temporary_password);
-    } catch (err) {
-      alert(' Failed to reset password');
     }
   }
 
@@ -282,12 +267,6 @@ export default function UserManagement() {
                           className="block w-full px-3 py-1 text-xs bg-blue-500 text-white rounded hover:bg-blue-600 transition"
                         >
                            View Profile
-                        </button>
-                        <button
-                          onClick={() => handleResetPassword(user.id)}
-                          className="block w-full px-3 py-1 text-xs bg-orange-500 text-white rounded hover:bg-orange-600 transition"
-                        >
-                           Reset Password
                         </button>
                         <button
                           onClick={() => handleDeactivateUser(user.id)}

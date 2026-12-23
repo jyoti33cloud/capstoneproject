@@ -1,86 +1,91 @@
-import { createContext, useContext, useEffect, useState } from 'react';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import api from '../api';
+import { supabase } from '../supabase';
 
 const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
-  const [user, setUser] = useState(() => {
-    try { return JSON.parse(localStorage.getItem('asha_user') || 'null'); }
-    catch { return null; }
-  });
-  const [loading, setLoading] = useState(false);
+  const [user, setUser] = useState(null);
+  const [loading, setLoading] = useState(true);
   const [needsRoleSelection, setNeedsRoleSelection] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const hydrationVersion = useRef(0);
 
   useEffect(() => {
-    const token = localStorage.getItem('asha_token');
-    if (token && !user) {
-      api.get('/auth/me')
-        .then(({ data }) => {
-          setUser(data.user);
-          localStorage.setItem('asha_user', JSON.stringify(data.user));
-        })
-        .catch((err) => {
-          console.error('Auth check failed:', err.message);
-          localStorage.removeItem('asha_token');
-          localStorage.removeItem('asha_user');
+    let active = true;
+
+    async function hydrateUser(session) {
+      const version = ++hydrationVersion.current;
+      if (!session) {
+        if (active) {
+          setUser(null);
+          setNeedsRoleSelection(false);
+          setAuthError('');
+          setLoading(false);
+        }
+        return;
+      }
+
+      try {
+        const { data } = await api.get('/auth/me', {
+          headers: { Authorization: `Bearer ${session.access_token}` }
         });
+        if (active && version === hydrationVersion.current) {
+          setUser(data.user);
+          setNeedsRoleSelection(Boolean(data.needsRoleSelection));
+          setAuthError('');
+        }
+      } catch (error) {
+        if (active && version === hydrationVersion.current) {
+          setUser(null);
+          setAuthError(error.response?.data?.error || 'Unable to load your account');
+        }
+      } finally {
+        if (active && version === hydrationVersion.current) setLoading(false);
+      }
     }
-  }, [user]);
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      setLoading(true);
+      void hydrateUser(session);
+    });
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+  }, []);
 
   async function login(email, password) {
     setLoading(true);
     try {
-      const { data } = await api.post('/auth/login', { email, password });
-      localStorage.setItem('asha_token', data.token);
-      localStorage.setItem('asha_user', JSON.stringify(data.user));
-      setUser(data.user);
-      return { ok: true };
-    } catch (e) {
-      const errorMsg = e.response?.data?.error || e.message || 'Login failed';
-      console.error('Login error:', errorMsg);
-      return { ok: false, error: errorMsg };
+      const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+      if (error) throw error;
+      const { data: profile } = await api.get('/auth/me', {
+        headers: { Authorization: `Bearer ${data.session.access_token}` }
+      });
+      setUser(profile.user);
+      setNeedsRoleSelection(Boolean(profile.needsRoleSelection));
+      setAuthError('');
+      return { ok: true, needsRoleSelection: Boolean(profile.needsRoleSelection) };
+    } catch (error) {
+      return { ok: false, error: error.message || 'Login failed' };
     } finally {
       setLoading(false);
     }
   }
 
-  async function loginWithGoogle(credentialResponse) {
+  async function loginWithGoogle() {
     setLoading(true);
     try {
-      if (!credentialResponse?.credential) {
-        throw new Error('No Google credential received');
-      }
-
-      const profile = credentialResponse.credential;
-      const decoded = JSON.parse(atob(profile.split('.')[1]));
-
-      console.log('Google decode successful:', decoded.email);
-
-      const { data } = await api.post('/auth/google', {
-        googleToken: credentialResponse.credential,
-        profile: {
-          id: decoded.sub,
-          email: decoded.email,
-          name: decoded.name,
-          picture: decoded.picture
-        }
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: { redirectTo: `${window.location.origin}/auth/callback` }
       });
-
-      localStorage.setItem('asha_token', data.token);
-      localStorage.setItem('asha_user', JSON.stringify(data.user));
-      setUser(data.user);
-
-      // Check if role selection is needed (for new Google logins)
-      if (data.needsRoleSelection) {
-        setNeedsRoleSelection(true);
-        return { ok: true, needsRoleSelection: true };
-      }
-
+      if (error) throw error;
       return { ok: true };
-    } catch (e) {
-      const errorMsg = e.response?.data?.error || e.message || 'Google login failed';
-      console.error('Google login error:', errorMsg, e);
-      return { ok: false, error: errorMsg };
+    } catch (error) {
+      return { ok: false, error: error.message || 'Google login failed' };
     } finally {
       setLoading(false);
     }
@@ -89,15 +94,31 @@ export function AuthProvider({ children }) {
   async function register(payload) {
     setLoading(true);
     try {
-      const { data } = await api.post('/auth/register', payload);
-      localStorage.setItem('asha_token', data.token);
-      localStorage.setItem('asha_user', JSON.stringify(data.user));
-      setUser(data.user);
-      return { ok: true };
-    } catch (e) {
-      const errorMsg = e.response?.data?.error || e.message || 'Registration failed';
-      console.error('Registration error:', errorMsg);
-      return { ok: false, error: errorMsg };
+      const { data, error } = await supabase.auth.signUp({
+        email: payload.email,
+        password: payload.password,
+        options: {
+          data: { name: payload.name, city: payload.city || '' },
+          emailRedirectTo: `${window.location.origin}/auth/callback`
+        }
+      });
+      if (error) throw error;
+      if (data.session) {
+        const { data: profile } = await api.get('/auth/me', {
+          headers: { Authorization: `Bearer ${data.session.access_token}` }
+        });
+        setUser(profile.user);
+        setNeedsRoleSelection(Boolean(profile.needsRoleSelection));
+        setAuthError('');
+        return {
+          ok: true,
+          confirmationRequired: false,
+          needsRoleSelection: Boolean(profile.needsRoleSelection)
+        };
+      }
+      return { ok: true, confirmationRequired: true, needsRoleSelection: true };
+    } catch (error) {
+      return { ok: false, error: error.message || 'Registration failed' };
     } finally {
       setLoading(false);
     }
@@ -121,26 +142,23 @@ export function AuthProvider({ children }) {
 
       const { data } = await api.post('/auth/select-role', payload);
 
-      localStorage.setItem('asha_token', data.token);
-      localStorage.setItem('asha_user', JSON.stringify(data.user));
       setUser(data.user);
       setNeedsRoleSelection(false);
 
       return { ok: true };
-    } catch (e) {
-      const errorMsg = e.response?.data?.error || e.message || 'Failed to select role';
-      console.error('Role selection error:', errorMsg);
+    } catch (error) {
+      const errorMsg = error.response?.data?.error || error.message || 'Failed to select role';
       return { ok: false, error: errorMsg };
     } finally {
       setLoading(false);
     }
   }
 
-  function logout() {
-    localStorage.removeItem('asha_token');
-    localStorage.removeItem('asha_user');
+  async function logout() {
+    await supabase.auth.signOut();
     setUser(null);
     setNeedsRoleSelection(false);
+    setAuthError('');
   }
 
   return (
@@ -154,7 +172,8 @@ export function AuthProvider({ children }) {
         selectRole,
         loading,
         needsRoleSelection,
-        setNeedsRoleSelection
+        setNeedsRoleSelection,
+        authError
       }}
     >
       {children}

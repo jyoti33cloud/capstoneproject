@@ -8,18 +8,16 @@
     "start": "node index.js",
     "dev": "nodemon index.js",
     "db:init": "node scripts/initDb.js",
-    "db:seed": "node scripts/seedDb.js"
+    "db:seed": "node scripts/seedDb.js",
+    "db:seed-users": "node scripts/seedUsers.js"
   },
   "dependencies": {
-    "bcryptjs": "^2.4.3",
+    "@supabase/supabase-js": "^2.120.1",
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
     "express": "^4.19.2",
-    "jsonwebtoken": "^9.0.2",
     "multer": "^2.1.1",
     "nodemailer": "^8.0.10",
-    "passport": "^0.7.0",
-    "passport-google-oauth20": "^2.0.0",
     "pg": "^8.11.5"
   },
   "devDependencies": {

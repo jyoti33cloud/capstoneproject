@@ -9,13 +9,20 @@ export default function Register() {
   const navigate = useNavigate();
   const [form, setForm] = useState({ name: '', email: '', password: '', city: '' });
   const [err, setErr] = useState('');
+  const [notice, setNotice] = useState('');
 
   async function handleSubmit(e) {
     e.preventDefault();
     setErr('');
+    setNotice('');
     const r = await register(form);
-    if (r.ok) navigate('/home');
-    else setErr(r.error);
+    if (r.ok && r.confirmationRequired) {
+      setNotice('Check your email to confirm your account, then sign in.');
+    } else if (r.ok) {
+      navigate(r.needsRoleSelection ? '/select-role' : '/home');
+    } else {
+      setErr(r.error);
+    }
   }
 
   const upd = (k) => (e) => setForm({ ...form, [k]: e.target.value });
@@ -50,6 +57,7 @@ export default function Register() {
           <input placeholder={t('city')} value={form.city} onChange={upd('city')}
             className="w-full rounded-xl border border-slate-200 px-4 py-3 focus:ring-2 focus:ring-brand-500 focus:border-brand-500 outline-none" />
 
+          {notice && <p className="text-sm text-emerald-700 bg-emerald-50 rounded-lg px-3 py-2">{notice}</p>}
           {err && <p className="text-sm text-red-600 bg-red-50 rounded-lg px-3 py-2">{err}</p>}
 
           <button disabled={loading}

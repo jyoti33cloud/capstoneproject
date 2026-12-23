@@ -1,15 +1,7 @@
 const router = require('express').Router();
-const bcrypt = require('bcryptjs');
 const pool = require('../db');
-const { authRequired } = require('../middleware/auth');
-
-// Middleware: Check if admin
-async function isAdmin(req, res, next) {
-  if (req.user.role !== 'admin') {
-    return res.status(403).json({ error: 'Admin access required' });
-  }
-  next();
-}
+const { authRequired, isAuthorizedAdmin: isAdmin } = require('../middleware/auth');
+const { getSupabaseAdminClient } = require('../lib/supabase');
 
 // CREATE - Create user account manually
 router.post('/create', authRequired, isAdmin, async (req, res) => {
@@ -24,19 +16,32 @@ router.post('/create', authRequired, isAdmin, async (req, res) => {
   }
 
   try {
-    // Check if email exists
     const exists = await pool.query('SELECT 1 FROM users WHERE email = $1', [email]);
     if (exists.rowCount) {
       return res.status(409).json({ error: 'Email already in use' });
     }
 
-    const hash = await bcrypt.hash(password, 10);
-    const { rows } = await pool.query(
-      `INSERT INTO users (name, email, password_hash, role, city, avatar_url, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, NOW())
-       RETURNING id, name, email, role, city, created_at`,
-      [name, email, hash, role, city || null, `https://i.pravatar.cc/150?u=${encodeURIComponent(email)}`]
-    );
+    const supabaseAdmin = getSupabaseAdminClient();
+    const { data: authData, error: authError } = await supabaseAdmin.auth.admin.createUser({
+      email,
+      password,
+      email_confirm: true,
+      user_metadata: { name, city: city || '' }
+    });
+    if (authError) return res.status(400).json({ error: authError.message });
+
+    let rows;
+    try {
+      ({ rows } = await pool.query(
+        `INSERT INTO users (name, email, supabase_uid, role, role_selected, city, avatar_url, created_at)
+         VALUES ($1, $2, $3, $4, TRUE, $5, $6, NOW())
+         RETURNING id, name, email, role, role_selected, city, created_at`,
+        [name, email, authData.user.id, role, city || null, `https://i.pravatar.cc/150?u=${encodeURIComponent(email)}`]
+      ));
+    } catch (error) {
+      await supabaseAdmin.auth.admin.deleteUser(authData.user.id);
+      throw error;
+    }
 
     // Log admin action
     await pool.query(
@@ -125,6 +130,7 @@ router.get('/:id/profile', authRequired, isAdmin, async (req, res) => {
 // UPDATE - Edit user details
 router.put('/:id/update', authRequired, isAdmin, async (req, res) => {
   const { name, email, city } = req.body;
+  let providerEmailUpdate;
 
   try {
     let updates = [];
@@ -145,6 +151,21 @@ router.put('/:id/update', authRequired, isAdmin, async (req, res) => {
       );
       if (exists.rowCount) {
         return res.status(409).json({ error: 'Email already in use' });
+      }
+
+      const { rows: currentUsers } = await pool.query(
+        'SELECT email, supabase_uid FROM users WHERE id = $1',
+        [req.params.id]
+      );
+      if (!currentUsers.length) return res.status(404).json({ error: 'User not found' });
+
+      if (currentUsers[0].supabase_uid) {
+        const { error: authError } = await getSupabaseAdminClient().auth.admin.updateUserById(
+          currentUsers[0].supabase_uid,
+          { email, email_confirm: true }
+        );
+        if (authError) return res.status(400).json({ error: authError.message });
+        providerEmailUpdate = { id: currentUsers[0].supabase_uid, oldEmail: currentUsers[0].email };
       }
       updates.push(`email = $${paramIndex}`);
       params.push(email);
@@ -178,6 +199,17 @@ router.put('/:id/update', authRequired, isAdmin, async (req, res) => {
 
     res.json({ user: rows[0], message: 'User updated successfully' });
   } catch (err) {
+    if (providerEmailUpdate) {
+      try {
+        await getSupabaseAdminClient().auth.admin.updateUserById(providerEmailUpdate.id, {
+          email: providerEmailUpdate.oldEmail,
+          email_confirm: true
+        });
+        await pool.query('UPDATE users SET email = $1 WHERE id = $2', [providerEmailUpdate.oldEmail, req.params.id]);
+      } catch (rollbackError) {
+        console.error('Failed to roll back user email update:', rollbackError.message);
+      }
+    }
     console.error(err);
     res.status(500).json({ error: 'Failed to update user' });
   }
@@ -192,10 +224,16 @@ router.put('/:id/role', authRequired, isAdmin, async (req, res) => {
     return res.status(400).json({ error: 'Invalid role' });
   }
 
+  if (role === 'admin' && Number(req.params.id) === Number(req.user.id)) {
+    return res.status(403).json({
+      error: 'Administrator privileges cannot be self-assigned. Ask another authorized administrator.'
+    });
+  }
+
   try {
     const { rows } = await pool.query(
-      `UPDATE users SET role = $1 WHERE id = $2
-       RETURNING id, name, email, role`,
+      `UPDATE users SET role = $1, role_selected = TRUE WHERE id = $2
+       RETURNING id, name, email, role, role_selected`,
       [role, req.params.id]
     );
 
@@ -203,7 +241,6 @@ router.put('/:id/role', authRequired, isAdmin, async (req, res) => {
       return res.status(404).json({ error: 'User not found' });
     }
 
-    // Log action
     await pool.query(
       `INSERT INTO audit_logs (admin_id, action, entity_type, entity_id, changes)
        VALUES ($1, $2, $3, $4, $5)`,
@@ -212,44 +249,21 @@ router.put('/:id/role', authRequired, isAdmin, async (req, res) => {
 
     res.json({ user: rows[0], message: 'User role updated' });
   } catch (err) {
+    if (err.code === '42703') {
+      return res.status(409).json({
+        error: 'Role-selection migration is required before role changes can be saved'
+      });
+    }
     console.error(err);
     res.status(500).json({ error: 'Failed to update role' });
   }
 });
 
-// UPDATE - Reset password
-router.put('/:id/reset-password', authRequired, isAdmin, async (req, res) => {
-  const newPassword = Math.random().toString(36).slice(-8);
-
-  try {
-    const hash = await bcrypt.hash(newPassword, 10);
-
-    const { rows } = await pool.query(
-      `UPDATE users SET password_hash = $1 WHERE id = $2
-       RETURNING id, name, email`,
-      [hash, req.params.id]
-    );
-
-    if (!rows.length) {
-      return res.status(404).json({ error: 'User not found' });
-    }
-
-    // Log action
-    await pool.query(
-      `INSERT INTO audit_logs (admin_id, action, entity_type, entity_id)
-       VALUES ($1, $2, $3, $4)`,
-      [req.user.id, 'RESET_PASSWORD', 'users', req.params.id]
-    );
-
-    res.json({
-      user: rows[0],
-      temporary_password: newPassword,
-      message: 'Password reset. Share temporary password with user.'
-    });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Failed to reset password' });
-  }
+// UPDATE - Password reset is disabled; Supabase credentials are managed exclusively by the Supabase Auth provider.
+router.put('/:id/reset-password', authRequired, isAdmin, async (_req, res) => {
+  return res.status(403).json({
+    error: 'Password reset is disabled. Use approved Supabase Auth password recovery procedures.'
+  });
 });
 
 // UPDATE - Activate/Deactivate account (using soft delete with is_active)

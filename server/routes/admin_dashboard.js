@@ -1,14 +1,6 @@
 const router = require('express').Router();
 const pool = require('../db');
-const { authRequired } = require('../middleware/auth');
-
-// Middleware: Check if admin
-async function isAdmin(req, res, next) {
-  if (req.user.role !== 'admin') {
-    return res.status(403).json({ error: 'Admin access required' });
-  }
-  next();
-}
+const { authRequired, isAuthorizedAdmin: isAdmin } = require('../middleware/auth');
 
 // GET /api/admin/dashboard/overview - Complete overview with all stats
 router.get('/overview', authRequired, isAdmin, async (req, res) => {

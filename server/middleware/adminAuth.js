@@ -1,32 +1,29 @@
-const jwt = require('jsonwebtoken');
 const pool = require('../db');
+const { authRequired, isAuthorizedAdmin } = require('./auth');
 
-async function adminRequired(req, res, next) {
-  const header = req.headers.authorization || '';
-  const token = header.startsWith('Bearer ') ? header.slice(7) : null;
+async function checkAdmin(req, res, next) {
+  await isAuthorizedAdmin(req, res, async () => {
+    try {
+      if (req.user.role === 'admin') {
+        req.admin = { role: 'legacy_or_application_admin' };
+        return next();
+      }
 
-  if (!token) {
-    return res.status(401).json({ error: 'Missing token' });
-  }
-
-  try {
-    const payload = jwt.verify(token, process.env.JWT_SECRET);
-    req.user = { id: payload.id, email: payload.email, name: payload.name };
-
-    // Check if user is admin
-    const { rows } = await pool.query('SELECT role FROM admin_users WHERE user_id = $1', [payload.id]);
-
-    if (!rows.length) {
-      console.warn(`Unauthorized admin access attempt by user ${payload.id}`);
-      return res.status(403).json({ error: 'Admin access required' });
+      const { rows } = await pool.query(
+        'SELECT role FROM admin_users WHERE user_id = $1 LIMIT 1',
+        [req.user.id]
+      );
+      req.admin = { role: rows[0]?.role || 'admin' };
+      next();
+    } catch (error) {
+      console.error('Admin auth error:', error.message);
+      res.status(500).json({ error: 'Unable to verify admin access' });
     }
+  });
+}
 
-    req.admin = { role: rows[0].role };
-    next();
-  } catch (err) {
-    console.error('Admin auth error:', err.message);
-    return res.status(401).json({ error: 'Invalid or expired token' });
-  }
+function adminRequired(req, res, next) {
+  return authRequired(req, res, () => checkAdmin(req, res, next));
 }
 
 module.exports = { adminRequired };

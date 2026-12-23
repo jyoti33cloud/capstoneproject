@@ -1,4 +1,25 @@
+# Dependencies
 node_modules
+
+# Environment variables
 .env
+client/.env
+server/.env
+
+# Logs
 *.log
+npm-debug.log*
+
+# OS files
 .DS_Store
+Thumbs.db
+
+# Build folders
+dist
+build
+
+# Vite
+.vite
+
+# Coverage reports
+coverage

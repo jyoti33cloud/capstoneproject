@@ -36,7 +36,7 @@ router.post('/create', authRequired, async (req, res) => {
 
     // Set the creator as organization_admin
     await pool.query(
-      `UPDATE users SET role = $1, organization_id = $2 WHERE id = $3`,
+      `UPDATE users SET role = $1, organization_id = $2, role_selected = TRUE WHERE id = $3`,
       ['organization_admin', organization.id, req.user.id]
     );
 
@@ -120,7 +120,8 @@ router.post('/:id/invite-therapist', authRequired, async (req, res) => {
 
     // Update user role if not already therapist/organization_admin
     await pool.query(
-      `UPDATE users SET role = $1, organization_id = $2 WHERE id = $3 AND role = $4`,
+      `UPDATE users SET role = $1, organization_id = $2, role_selected = TRUE
+       WHERE id = $3 AND role = $4`,
       ['therapist', req.params.id, therapistId, 'parent']
     );
 

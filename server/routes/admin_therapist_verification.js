@@ -1,14 +1,6 @@
 const router = require('express').Router();
 const pool = require('../db');
-const { authRequired } = require('../middleware/auth');
-
-// Middleware: Check if admin
-async function isAdmin(req, res, next) {
-  if (req.user.role !== 'admin') {
-    return res.status(403).json({ error: 'Admin access required' });
-  }
-  next();
-}
+const { authRequired, isAuthorizedAdmin: isAdmin } = require('../middleware/auth');
 
 // CREATE - Add therapist manually
 router.post('/add-manually', authRequired, isAdmin, async (req, res) => {
@@ -27,8 +19,8 @@ router.post('/add-manually', authRequired, isAdmin, async (req, res) => {
 
     // Create user account
     const userRes = await pool.query(
-      `INSERT INTO users (name, email, role, city, avatar_url, created_at)
-       VALUES ($1, $2, $3, $4, $5, NOW())
+      `INSERT INTO users (name, email, role, role_selected, city, avatar_url, created_at)
+       VALUES ($1, $2, $3, TRUE, $4, $5, NOW())
        RETURNING id`,
       [name, email, 'therapist', city || null, `https://i.pravatar.cc/150?u=${encodeURIComponent(email)}`]
     );

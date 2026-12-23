@@ -155,22 +155,7 @@ router.post('/staff/add-therapist', authRequired, isOrgAdmin, async (req, res) =
   }
 
   try {
-    // Check if user exists
-    let userId;
-    const existing = await pool.query('SELECT id FROM users WHERE email = $1', [email]);
-
-    if (existing.rowCount > 0) {
-      userId = existing.rows[0].id;
-    } else {
-      // Create new user
-      const newUser = await pool.query(
-        `INSERT INTO users (name, email, role, organization_id, avatar_url, created_at)
-         VALUES ($1, $2, $3, $4, $5, NOW())
-         RETURNING id`,
-        [name, email, 'therapist', orgId, `https://i.pravatar.cc/150?u=${encodeURIComponent(email)}`]
-      );
-      userId = newUser.rows[0].id;
-    }
+    const userId = await provisionStaffProfile({ name, email, orgId });
 
     // Add to organization members
     const { rows } = await pool.query(
@@ -194,20 +179,7 @@ router.post('/staff/add-psychologist', authRequired, isOrgAdmin, async (req, res
   const orgId = req.user.organization_id;
 
   try {
-    let userId;
-    const existing = await pool.query('SELECT id FROM users WHERE email = $1', [email]);
-
-    if (existing.rowCount > 0) {
-      userId = existing.rows[0].id;
-    } else {
-      const newUser = await pool.query(
-        `INSERT INTO users (name, email, role, organization_id, avatar_url, created_at)
-         VALUES ($1, $2, $3, $4, $5, NOW())
-         RETURNING id`,
-        [name, email, 'therapist', orgId, `https://i.pravatar.cc/150?u=${encodeURIComponent(email)}`]
-      );
-      userId = newUser.rows[0].id;
-    }
+    const userId = await provisionStaffProfile({ name, email, orgId });
 
     const { rows } = await pool.query(
       `INSERT INTO organization_members (organization_id, user_id, position, joined_at)
@@ -230,20 +202,7 @@ router.post('/staff/add-educator', authRequired, isOrgAdmin, async (req, res) =>
   const orgId = req.user.organization_id;
 
   try {
-    let userId;
-    const existing = await pool.query('SELECT id FROM users WHERE email = $1', [email]);
-
-    if (existing.rowCount > 0) {
-      userId = existing.rows[0].id;
-    } else {
-      const newUser = await pool.query(
-        `INSERT INTO users (name, email, role, organization_id, avatar_url, created_at)
-         VALUES ($1, $2, $3, $4, $5, NOW())
-         RETURNING id`,
-        [name, email, 'therapist', orgId, `https://i.pravatar.cc/150?u=${encodeURIComponent(email)}`]
-      );
-      userId = newUser.rows[0].id;
-    }
+    const userId = await provisionStaffProfile({ name, email, orgId });
 
     const { rows } = await pool.query(
       `INSERT INTO organization_members (organization_id, user_id, position, joined_at)
@@ -266,20 +225,7 @@ router.post('/staff/add-counselor', authRequired, isOrgAdmin, async (req, res) =
   const orgId = req.user.organization_id;
 
   try {
-    let userId;
-    const existing = await pool.query('SELECT id FROM users WHERE email = $1', [email]);
-
-    if (existing.rowCount > 0) {
-      userId = existing.rows[0].id;
-    } else {
-      const newUser = await pool.query(
-        `INSERT INTO users (name, email, role, organization_id, avatar_url, created_at)
-         VALUES ($1, $2, $3, $4, $5, NOW())
-         RETURNING id`,
-        [name, email, 'therapist', orgId, `https://i.pravatar.cc/150?u=${encodeURIComponent(email)}`]
-      );
-      userId = newUser.rows[0].id;
-    }
+    const userId = await provisionStaffProfile({ name, email, orgId });
 
     const { rows } = await pool.query(
       `INSERT INTO organization_members (organization_id, user_id, position, joined_at)
@@ -301,25 +247,8 @@ router.post('/staff/add-member', authRequired, isOrgAdmin, async (req, res) => {
   const { name, email, position } = req.body;
   const orgId = req.user.organization_id;
 
-  if (!name || !email || !position) {
-    return res.status(400).json({ error: 'Name, email, and position required' });
-  }
-
   try {
-    let userId;
-    const existing = await pool.query('SELECT id FROM users WHERE email = $1', [email]);
-
-    if (existing.rowCount > 0) {
-      userId = existing.rows[0].id;
-    } else {
-      const newUser = await pool.query(
-        `INSERT INTO users (name, email, role, organization_id, avatar_url, created_at)
-         VALUES ($1, $2, $3, $4, $5, NOW())
-         RETURNING id`,
-        [name, email, 'therapist', orgId, `https://i.pravatar.cc/150?u=${encodeURIComponent(email)}`]
-      );
-      userId = newUser.rows[0].id;
-    }
+    const userId = await provisionStaffProfile({ name, email, orgId });
 
     const { rows } = await pool.query(
       `INSERT INTO organization_members (organization_id, user_id, position, joined_at)
@@ -489,5 +418,76 @@ router.put('/staff/:id/disable', authRequired, isOrgAdmin, async (req, res) => {
     res.status(500).json({ error: 'Failed to disable account' });
   }
 });
+
+// Shared staff provisioning helper
+let roleSelectionColumnAvailable;
+
+async function hasRoleSelectionColumn() {
+  if (roleSelectionColumnAvailable !== undefined) return roleSelectionColumnAvailable;
+  const { rows } = await pool.query(`
+    SELECT EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = current_schema()
+        AND table_name = 'users'
+        AND column_name = 'role_selected'
+    ) AS available
+  `);
+  roleSelectionColumnAvailable = Boolean(rows[0]?.available);
+  return roleSelectionColumnAvailable;
+}
+
+async function provisionStaffProfile({ name, email, orgId }) {
+  const roleColumnAvailable = await hasRoleSelectionColumn();
+  const existing = await pool.query(
+    'SELECT id, role, organization_id FROM users WHERE LOWER(email) = LOWER($1)',
+    [email]
+  );
+
+  if (existing.rowCount > 0) {
+    const current = existing.rows[0];
+
+    if (current.role === 'parent') {
+      const updateQuery = roleColumnAvailable
+        ? `UPDATE users SET role = 'therapist', organization_id = $1, role_selected = TRUE
+           WHERE id = $2
+           RETURNING id, role, organization_id`
+        : `UPDATE users SET role = 'therapist', organization_id = $1
+           WHERE id = $2
+           RETURNING id, role, organization_id`;
+      const { rows } = await pool.query(updateQuery, [orgId, current.id]);
+      return rows[0].id;
+    }
+
+    if (current.role === 'therapist') {
+      const updateQuery = roleColumnAvailable
+        ? `UPDATE users SET organization_id = $1, role_selected = TRUE
+           WHERE id = $2
+           RETURNING id, role, organization_id`
+        : `UPDATE users SET organization_id = $1
+           WHERE id = $2
+           RETURNING id, role, organization_id`;
+      const { rows } = await pool.query(updateQuery, [orgId, current.id]);
+      return rows[0].id;
+    }
+
+    // Preserve unrelated roles such as admin or organization_admin.
+    return current.id;
+  }
+
+  const insertQuery = roleColumnAvailable
+    ? `INSERT INTO users (name, email, role, role_selected, organization_id, avatar_url, created_at)
+       VALUES ($1, $2, 'therapist', TRUE, $3, $4, NOW())
+       RETURNING id`
+    : `INSERT INTO users (name, email, role, organization_id, avatar_url, created_at)
+       VALUES ($1, $2, 'therapist', $3, $4, NOW())
+       RETURNING id`;
+  const { rows } = await pool.query(insertQuery, [
+    name,
+    email,
+    orgId,
+    `https://i.pravatar.cc/150?u=${encodeURIComponent(email)}`
+  ]);
+  return rows[0].id;
+}
 
 module.exports = router;

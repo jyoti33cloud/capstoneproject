@@ -24,27 +24,10 @@ export default function RoleSelector({ onRoleSelected }) {
       label: 'Therapist / Specialist',
       icon: '',
       desc: 'Manage client sessions and create treatment plans'
-    },
-    {
-      id: 'admin',
-      label: 'Admin',
-      icon: '',
-      desc: 'Manage platform and user accounts'
-    },
-    {
-      id: 'organization_admin',
-      label: 'Organization Manager',
-      icon: '',
-      desc: 'Manage therapy center or special education center'
     }
   ];
 
   async function handleRoleSelect(role) {
-    if (role === 'organization_admin') {
-      setShowOrgForm(true);
-      return;
-    }
-
     setErr('');
     const result = await selectRole(role);
     if (result.ok) {

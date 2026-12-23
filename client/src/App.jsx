@@ -12,6 +12,8 @@ import DailyRoutine from './pages/DailyRoutine';
 import AACTool from './pages/AACTool';
 import Profile from './pages/Profile';
 import DisabilityChecklist from './pages/DisabilityChecklist';
+import AuthCallback from './pages/AuthCallback';
+import ResetPassword from './pages/ResetPassword';
 
 export default function App() {
   return (
@@ -19,6 +21,7 @@ export default function App() {
       <Route path="/" element={<Navigate to="/home" replace />} />
       <Route path="/login" element={<Login />} />
       <Route path="/register" element={<Register />} />
+      <Route path="/auth/callback" element={<AuthCallback />} />
       <Route path="/select-role" element={<SelectRole />} />
       <Route path="/home" element={<ProtectedRoute><DashboardRouter /></ProtectedRoute>} />
       <Route path="/learn" element={<ProtectedRoute><Learn /></ProtectedRoute>} />
@@ -30,6 +33,8 @@ export default function App() {
       <Route path="/routine" element={<ProtectedRoute><DailyRoutine /></ProtectedRoute>} />
       <Route path="/aac" element={<ProtectedRoute><AACTool /></ProtectedRoute>} />
       <Route path="/profile" element={<ProtectedRoute><Profile /></ProtectedRoute>} />
+      <Route path="/reset-password" element={<ResetPassword />} />
+      <Route path="/auth/reset-password" element={<ResetPassword />} />
       <Route path="*" element={<Navigate to="/home" replace />} />
     </Routes>
   );
