@@ -180,7 +180,7 @@ export default function RoleSelector({ onRoleSelected }) {
         {err && <p className="text-sm text-red-600 bg-red-50 rounded-lg px-3 py-2">{err}</p>}
 
         <p className="text-xs text-slate-500 text-center">
-          You can change your role later in settings
+          Choose carefully. Only an Asha administrator can change your role later.
         </p>
       </div>
     </div>

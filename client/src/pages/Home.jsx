@@ -1,8 +1,10 @@
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { BookOpen, Users, HeartHandshake, CalendarDays, Clock, LayoutGrid, CheckCircle2 } from 'lucide-react';
 import Layout from '../components/Layout';
 import { useAuth } from '../context/AuthContext';
 import { useLang } from '../context/LangContext';
+import api from '../api';
 
 const tiles = [
   { to: '/learn',     iconBg: 'bg-blue-100',   icon: BookOpen,       iconColor: 'text-brand-600',  titleKey: 'tile_learn',     accent: 'text-brand-600' },
@@ -14,9 +16,25 @@ const tiles = [
   { to: '/disability-checklist', iconBg: 'bg-purple-100', icon: CheckCircle2, iconColor: 'text-purple-600', titleKey: 'tile_disability', accent: 'text-purple-700' },
 ];
 
+// What a parent should look at, most important first.
+function noticeFor(appointments) {
+  if (appointments.some((one) => one.pending_change)) return 'home_proposal';
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kathmandu' });
+  const ended = ({ status, date, last_change: last }) => status === 'cancelled' && date >= today
+    && (last?.action === 'EXPIRED' || (last?.action === 'CANCELLED' && last.by === 'organization'));
+  if (appointments.some(ended)) return 'home_cancelled';
+  return appointments.some((one) => one.unread_messages > 0) ? 'home_messages' : null;
+}
+
 export default function Home() {
   const { user } = useAuth();
   const { t, tBoth } = useLang();
+  const [notice, setNotice] = useState(null);
+
+  useEffect(() => {
+    if (user?.role !== 'parent') return;
+    api.get('/appointments/parent').then(({ data }) => setNotice(noticeFor(data.appointments))).catch(() => {});
+  }, [user?.role]);
 
   return (
     <Layout showBack={false}>
@@ -28,6 +46,11 @@ export default function Home() {
         <p className="text-sm text-slate-500 np mt-1">नमस्ते, अभिभावक</p>
       </div>
       <p className="text-slate-700 mb-6">{t('home_subtitle')}</p>
+      {notice && (
+        <Link to="/profile" className="block bg-amber-50 border border-amber-200 rounded-2xl p-4 mb-6 font-medium text-slate-900">
+          {t(notice)} →
+        </Link>
+      )}
 
       <div className="grid grid-cols-2 gap-4">
         {tiles.map(({ to, iconBg, icon: Icon, iconColor, titleKey, accent }) => {

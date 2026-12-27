@@ -1,9 +1,11 @@
-const router = require('express').Router();
+const router = require('../lib/router')();
 const pool = require('../db');
 const { authRequired } = require('../middleware/auth');
+const { limitMessages } = require('../lib/rateLimits');
+const { NOT_A_CONTACT, mayIdentify, sendMessage } = require('../lib/contacts');
 
 // POST /api/messages/send - Send message
-router.post('/send', authRequired, async (req, res) => {
+router.post('/send', authRequired, limitMessages, async (req, res) => {
   const { receiver_id, content } = req.body;
 
   if (!receiver_id || !content) {
@@ -11,14 +13,10 @@ router.post('/send', authRequired, async (req, res) => {
   }
 
   try {
-    const { rows } = await pool.query(
-      `INSERT INTO messages (sender_id, receiver_id, content, is_read)
-       VALUES ($1, $2, $3, false)
-       RETURNING *`,
-      [req.user.id, receiver_id, content]
-    );
+    const message = await sendMessage({ senderId: req.user.id, receiverId: receiver_id, content });
+    if (!message) return res.status(403).json({ error: NOT_A_CONTACT });
 
-    res.status(201).json({ message: rows[0] });
+    res.status(201).json({ message });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Failed to send message' });
@@ -50,7 +48,7 @@ router.get('/sent', authRequired, async (req, res) => {
     const { rows } = await pool.query(
       `SELECT m.*, u.name as receiver_name, u.avatar_url
        FROM messages m
-       JOIN users u ON m.receiver_id = u.id
+       LEFT JOIN users u ON m.receiver_id = u.id AND ${mayIdentify('$1::int', 'u.id')}
        WHERE m.sender_id = $1
        ORDER BY m.created_at DESC`,
       [req.user.id]
@@ -72,8 +70,8 @@ router.get('/conversation/:user_id', authRequired, async (req, res) => {
               u1.avatar_url as sender_avatar,
               u2.avatar_url as receiver_avatar
        FROM messages m
-       JOIN users u1 ON m.sender_id = u1.id
-       JOIN users u2 ON m.receiver_id = u2.id
+       LEFT JOIN users u1 ON m.sender_id = u1.id AND ${mayIdentify('$1::int', 'u1.id')}
+       LEFT JOIN users u2 ON m.receiver_id = u2.id AND ${mayIdentify('$1::int', 'u2.id')}
        WHERE (m.sender_id = $1 AND m.receiver_id = $2)
           OR (m.sender_id = $2 AND m.receiver_id = $1)
        ORDER BY m.created_at ASC`,

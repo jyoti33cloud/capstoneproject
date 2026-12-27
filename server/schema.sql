@@ -28,9 +28,9 @@ CREATE TABLE users (
   id SERIAL PRIMARY KEY,
   name VARCHAR(120) NOT NULL,
   email VARCHAR(160) UNIQUE NOT NULL,
-  password_hash VARCHAR(255),
-  google_id VARCHAR(255) UNIQUE,
+  supabase_uid UUID UNIQUE,
   role VARCHAR(30) DEFAULT 'parent',  -- 'parent' | 'therapist' | 'admin' | 'organization_admin'
+  role_selected BOOLEAN NOT NULL DEFAULT FALSE,
   organization_id INTEGER REFERENCES organizations(id) ON DELETE SET NULL,
   city VARCHAR(80),
   avatar_url TEXT,

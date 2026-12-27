@@ -2,9 +2,11 @@ import { useEffect, useState } from 'react';
 import { LogOut, MapPin, CalendarDays, Trash2, Upload, User } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import Layout from '../components/Layout';
+import MyTherapistAppointments from '../components/MyTherapistAppointments';
 import { useAuth } from '../context/AuthContext';
 import { useLang } from '../context/LangContext';
 import api from '../api';
+import { avatarSrc } from '../utils/avatar';
 
 export default function Profile() {
   const { user, logout } = useAuth();
@@ -63,7 +65,7 @@ export default function Profile() {
         <div className="relative">
           {avatarUrl ? (
             <img
-              src={avatarUrl}
+              src={avatarSrc(avatarUrl)}
               className="w-20 h-20 rounded-full object-cover ring-4 ring-brand-50"
               alt="Profile"
             />
@@ -76,7 +78,7 @@ export default function Profile() {
             <Upload size={14} />
             <input
               type="file"
-              accept="image/*"
+              accept="image/jpeg,image/png,image/webp"
               onChange={handlePictureUpload}
               disabled={uploading}
               className="hidden"
@@ -93,6 +95,8 @@ export default function Profile() {
           )}
         </div>
       </div>
+
+      <MyTherapistAppointments />
 
       <h2 className="font-bold text-slate-900 mb-3 flex items-center gap-2">
         <CalendarDays size={20} className="text-brand-600" />

@@ -4,3 +4,17 @@ dist/
 *.log
 .DS_Store
 .vscode/
+
+# Every environment file can hold secrets; only the examples are shared.
+.env.*
+!.env.example
+
+# Local tool settings, which can contain commands with credentials.
+.claude/
+
+# Private keys
+*.pem
+*.key
+
+# Creates accounts with a default password: for local use only.
+server/scripts/seedUsers.js

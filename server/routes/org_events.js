@@ -1,4 +1,4 @@
-const router = require('express').Router();
+const router = require('../lib/router')();
 const pool = require('../db');
 const { authRequired } = require('../middleware/auth');
 
@@ -203,7 +203,7 @@ router.put('/:id/edit', authRequired, isOrgAdmin, async (req, res) => {
        updated_at = NOW()
        WHERE id = $7 AND organization_id = $8
        RETURNING *`,
-      [title || null, description || null, location || null, capacity || null, is_paid || null, amount || null, req.params.id, orgId]
+      [title || null, description || null, location || null, capacity || null, is_paid ?? null, amount || null, req.params.id, orgId]
     );
 
     if (!rows.length) {
@@ -252,10 +252,8 @@ router.delete('/:id', authRequired, isOrgAdmin, async (req, res) => {
   const orgId = req.user.organization_id;
 
   try {
-    // Delete registrations first
-    await pool.query('DELETE FROM event_registrations WHERE event_id = $1', [req.params.id]);
-
-    // Delete event
+    // Registrations are removed with the event (ON DELETE CASCADE), so nothing is
+    // touched unless the event belongs to this organization.
     const { rows } = await pool.query(
       `DELETE FROM events WHERE id = $1 AND organization_id = $2 RETURNING id`,
       [req.params.id, orgId]

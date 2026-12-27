@@ -7,6 +7,7 @@
   "scripts": {
     "start": "node index.js",
     "dev": "nodemon index.js",
+    "test": "node --test test/*.test.js",
     "db:init": "node scripts/initDb.js",
     "db:seed": "node scripts/seedDb.js",
     "db:seed-users": "node scripts/seedUsers.js"
@@ -15,10 +16,12 @@
     "@supabase/supabase-js": "^2.120.1",
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
-    "express": "^4.19.2",
-    "multer": "^2.1.1",
-    "nodemailer": "^8.0.10",
-    "pg": "^8.11.5"
+    "express": "^4.22.3",
+    "express-rate-limit": "^8.7.6",
+    "multer": "^2.5.0",
+    "nodemailer": "^10.6.11",
+    "pg": "^8.11.5",
+    "sharp": "^0.35.6"
   },
   "devDependencies": {
     "nodemon": "^3.1.0"

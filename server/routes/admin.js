@@ -1,6 +1,9 @@
-const router = require('express').Router();
+const router = require('../lib/router')();
 const pool = require('../db');
 const { adminRequired } = require('../middleware/adminAuth');
+const {
+  protectAdministrators, refuseSelf, requireContentModerator, requireTherapistVerifier, requireUserManager
+} = require('../middleware/adminPermissions');
 
 // ============================================
 // DASHBOARD STATS
@@ -40,7 +43,7 @@ router.get('/dashboard', adminRequired, async (req, res) => {
 router.get('/therapists/pending', adminRequired, async (req, res) => {
   try {
     const { rows } = await pool.query(
-      `SELECT id, name, specialist_type, location, email, contact_phone, created_at
+      `SELECT id, name, type AS specialist_type, location, email, contact_phone, created_at
        FROM specialists WHERE verified = false ORDER BY created_at DESC`
     );
     res.json({ therapists: rows });
@@ -54,7 +57,7 @@ router.get('/therapists/pending', adminRequired, async (req, res) => {
 router.get('/therapists', adminRequired, async (req, res) => {
   try {
     const { rows } = await pool.query(
-      `SELECT id, name, specialist_type, location, email, contact_phone, verified, created_at
+      `SELECT id, name, type AS specialist_type, location, email, contact_phone, verified, created_at
        FROM specialists ORDER BY name ASC`
     );
     res.json({ therapists: rows });
@@ -82,7 +85,7 @@ router.get('/therapists/:id', adminRequired, async (req, res) => {
 });
 
 // POST /api/admin/therapists/:id/verify
-router.post('/therapists/:id/verify', adminRequired, async (req, res) => {
+router.post('/therapists/:id/verify', adminRequired, requireTherapistVerifier, async (req, res) => {
   try {
     const { rows } = await pool.query(
       'UPDATE specialists SET verified = true, verified_by = $1, verified_at = NOW() WHERE id = $2 RETURNING *',
@@ -100,7 +103,7 @@ router.post('/therapists/:id/verify', adminRequired, async (req, res) => {
 });
 
 // POST /api/admin/therapists/:id/reject
-router.post('/therapists/:id/reject', adminRequired, async (req, res) => {
+router.post('/therapists/:id/reject', adminRequired, requireTherapistVerifier, async (req, res) => {
   const { reason } = req.body || {};
   try {
     const { rows } = await pool.query(
@@ -119,10 +122,16 @@ router.post('/therapists/:id/reject', adminRequired, async (req, res) => {
 });
 
 // DELETE /api/admin/therapists/:id
-router.delete('/therapists/:id', adminRequired, async (req, res) => {
+router.delete('/therapists/:id', adminRequired, requireTherapistVerifier, async (req, res) => {
   try {
-    const result = await pool.query('DELETE FROM specialists WHERE id = $1', [req.params.id]);
+    // Bookings by parents would be deleted with it.
+    const result = await pool.query(
+      `DELETE FROM specialists s WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM appointments a WHERE a.specialist_id = s.id)`,
+      [req.params.id]
+    );
     if (!result.rowCount) {
+      const { rowCount } = await pool.query('SELECT 1 FROM specialists WHERE id = $1', [req.params.id]);
+      if (rowCount) return res.status(409).json({ error: 'Parents have booked this listing, so it cannot be deleted' });
       return res.status(404).json({ error: 'Therapist not found' });
     }
     console.log(`Admin ${req.user.email} deleted therapist ${req.params.id}`);
@@ -138,7 +147,7 @@ router.delete('/therapists/:id', adminRequired, async (req, res) => {
 // ============================================
 
 // GET /api/admin/posts/flagged
-router.get('/posts/flagged', adminRequired, async (req, res) => {
+router.get('/posts/flagged', adminRequired, requireContentModerator, async (req, res) => {
   try {
     const { rows } = await pool.query(
       `SELECT p.id, p.user_id, p.content, p.flagged, p.created_at, u.name, u.email
@@ -155,7 +164,7 @@ router.get('/posts/flagged', adminRequired, async (req, res) => {
 });
 
 // GET /api/admin/posts
-router.get('/posts', adminRequired, async (req, res) => {
+router.get('/posts', adminRequired, requireContentModerator, async (req, res) => {
   try {
     const { rows } = await pool.query(
       `SELECT p.id, p.user_id, p.content, p.flagged, p.created_at, u.name, u.email
@@ -211,18 +220,18 @@ router.delete('/posts/:id', adminRequired, async (req, res) => {
 });
 
 // ============================================
-// FORUM MODERATION (Comments)
+// FORUM MODERATION (Replies; legacy Comments API)
 // ============================================
 
 // GET /api/admin/comments/flagged
-router.get('/comments/flagged', adminRequired, async (req, res) => {
+router.get('/comments/flagged', adminRequired, requireContentModerator, async (req, res) => {
   try {
     const { rows } = await pool.query(
-      `SELECT c.id, c.post_id, c.user_id, c.content, c.flagged, c.created_at, u.name, u.email
-       FROM comments c
-       LEFT JOIN users u ON c.user_id = u.id
-       WHERE c.flagged = true
-       ORDER BY c.created_at DESC`
+      `SELECT r.id, r.post_id, r.user_id, r.body AS content, r.flagged, r.created_at, u.name, u.email
+       FROM replies r
+       LEFT JOIN users u ON r.user_id = u.id
+       WHERE r.flagged = true
+       ORDER BY r.created_at DESC`
     );
     res.json({ comments: rows });
   } catch (err) {
@@ -235,7 +244,10 @@ router.get('/comments/flagged', adminRequired, async (req, res) => {
 router.post('/comments/:id/approve', adminRequired, async (req, res) => {
   try {
     const { rows } = await pool.query(
-      'UPDATE comments SET flagged = false, moderated_by = $1, moderated_at = NOW() WHERE id = $2 RETURNING *',
+      `UPDATE replies
+       SET flagged = false, moderated_by = $1, moderated_at = NOW()
+       WHERE id = $2
+       RETURNING id, post_id, user_id, body AS content, flagged, moderated_by, moderated_at, created_at`,
       [req.user.id, req.params.id]
     );
     if (!rows.length) {
@@ -244,7 +256,7 @@ router.post('/comments/:id/approve', adminRequired, async (req, res) => {
     console.log(`Admin ${req.user.email} approved comment ${req.params.id}`);
     res.json({ comment: rows[0], message: 'Comment approved' });
   } catch (err) {
-    console.error('Approve comment error:', err);
+    console.error('Approve reply error:', err);
     res.status(500).json({ error: 'Failed to approve comment' });
   }
 });
@@ -253,20 +265,19 @@ router.post('/comments/:id/approve', adminRequired, async (req, res) => {
 router.delete('/comments/:id', adminRequired, async (req, res) => {
   const { reason } = req.body || {};
   try {
-    // Store deletion log
     await pool.query(
       'INSERT INTO deleted_content (content_type, content_id, reason, deleted_by) VALUES ($1, $2, $3, $4)',
       ['comment', req.params.id, reason || 'Admin deletion', req.user.id]
     );
 
-    const result = await pool.query('DELETE FROM comments WHERE id = $1', [req.params.id]);
+    const result = await pool.query('DELETE FROM replies WHERE id = $1', [req.params.id]);
     if (!result.rowCount) {
       return res.status(404).json({ error: 'Comment not found' });
     }
     console.log(`Admin ${req.user.email} deleted comment ${req.params.id}`);
     res.json({ message: 'Comment deleted successfully' });
   } catch (err) {
-    console.error('Delete comment error:', err);
+    console.error('Delete reply error:', err);
     res.status(500).json({ error: 'Failed to delete comment' });
   }
 });
@@ -276,7 +287,7 @@ router.delete('/comments/:id', adminRequired, async (req, res) => {
 // ============================================
 
 // GET /api/admin/users
-router.get('/users', adminRequired, async (req, res) => {
+router.get('/users', adminRequired, requireUserManager, async (req, res) => {
   try {
     const { rows } = await pool.query(
       'SELECT id, name, email, created_at FROM users ORDER BY created_at DESC LIMIT 100'
@@ -289,7 +300,7 @@ router.get('/users', adminRequired, async (req, res) => {
 });
 
 // POST /api/admin/users/:id/ban
-router.post('/users/:id/ban', adminRequired, async (req, res) => {
+router.post('/users/:id/ban', adminRequired, requireUserManager, refuseSelf, protectAdministrators(), async (req, res) => {
   const { reason } = req.body || {};
   try {
     const { rows } = await pool.query(
@@ -308,7 +319,7 @@ router.post('/users/:id/ban', adminRequired, async (req, res) => {
 });
 
 // POST /api/admin/users/:id/unban
-router.post('/users/:id/unban', adminRequired, async (req, res) => {
+router.post('/users/:id/unban', adminRequired, requireUserManager, protectAdministrators(), async (req, res) => {
   try {
     const { rows } = await pool.query(
       'UPDATE users SET banned = false, ban_reason = null WHERE id = $1 RETURNING id, name, email',

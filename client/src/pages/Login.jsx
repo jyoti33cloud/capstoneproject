@@ -5,12 +5,13 @@ import { useLang } from '../context/LangContext';
 import { supabase } from '../supabase';
 
 export default function Login() {
-  const { login, loginWithGoogle, loading } = useAuth();
+  const { login, loginWithGoogle, loading, authError } = useAuth();
   const { t, lang, toggle } = useLang();
   const navigate = useNavigate();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [err, setErr] = useState('');
+  // authError explains why someone already logged in was sent back here.
+  const [err, setErr] = useState(authError);
   const [showForgotPassword, setShowForgotPassword] = useState(false);
   const [recoveryEmail, setRecoveryEmail] = useState('');
   const [recoveryMessage, setRecoveryMessage] = useState('');

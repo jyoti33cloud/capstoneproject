@@ -51,7 +51,7 @@ export default function AdminDashboardOverview() {
 
       alert(' Export downloaded successfully!');
     } catch (err) {
-      alert('Failed to export data');
+      alert(err.response?.data?.error || 'Failed to export data');
     }
   }
 

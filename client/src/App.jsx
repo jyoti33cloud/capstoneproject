@@ -8,6 +8,9 @@ import Learn from './pages/Learn';
 import Community from './pages/Community';
 import FindHelp from './pages/FindHelp';
 import BookAppointment from './pages/BookAppointment';
+import Therapists from './pages/Therapists';
+import TherapistBooking from './pages/TherapistBooking';
+import Conversation from './pages/Conversation';
 import DailyRoutine from './pages/DailyRoutine';
 import AACTool from './pages/AACTool';
 import Profile from './pages/Profile';
@@ -30,6 +33,9 @@ export default function App() {
       <Route path="/find-help" element={<ProtectedRoute><FindHelp /></ProtectedRoute>} />
       <Route path="/book" element={<ProtectedRoute><BookAppointment /></ProtectedRoute>} />
       <Route path="/book/:specialistId" element={<ProtectedRoute><BookAppointment /></ProtectedRoute>} />
+      <Route path="/therapists" element={<ProtectedRoute><Therapists /></ProtectedRoute>} />
+      <Route path="/therapists/:id" element={<ProtectedRoute><TherapistBooking /></ProtectedRoute>} />
+      <Route path="/messages/:userId" element={<ProtectedRoute><Conversation /></ProtectedRoute>} />
       <Route path="/routine" element={<ProtectedRoute><DailyRoutine /></ProtectedRoute>} />
       <Route path="/aac" element={<ProtectedRoute><AACTool /></ProtectedRoute>} />
       <Route path="/profile" element={<ProtectedRoute><Profile /></ProtectedRoute>} />

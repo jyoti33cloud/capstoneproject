@@ -1,4 +1,4 @@
-const router = require('express').Router();
+const router = require('../lib/router')();
 const pool = require('../db');
 const { authRequired } = require('../middleware/auth');
 const { sendAppointmentReminder } = require('../services/emailService');

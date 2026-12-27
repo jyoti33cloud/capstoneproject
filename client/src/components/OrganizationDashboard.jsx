@@ -5,16 +5,15 @@ export default function OrganizationDashboard() {
   const [activeTab, setActiveTab] = useState('overview');
   const [overview, setOverview] = useState(null);
   const [staff, setStaff] = useState([]);
+  const [invitations, setInvitations] = useState([]);
   const [loading, setLoading] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
 
   // Add staff form
   const [addForm, setAddForm] = useState({
     staffType: 'therapist', // therapist, psychologist, educator, counselor, custom
-    name: '',
     email: '',
-    position: '',
-    specialization: ''
+    position: ''
   });
 
   // Staff profile modal
@@ -32,8 +31,12 @@ export default function OrganizationDashboard() {
         const { data } = await api.get('/org-dashboard/overview');
         setOverview(data);
       } else if (activeTab === 'team') {
-        const { data } = await api.get(`/org-dashboard/staff/all?search=${searchTerm}`);
+        const [{ data }, invited] = await Promise.all([
+          api.get(`/org-dashboard/staff/all?search=${searchTerm}`),
+          api.get('/org-dashboard/invitations')
+        ]);
         setStaff(data.staff);
+        setInvitations(invited.data.invitations);
       }
       setLoading(false);
     } catch (err) {
@@ -43,14 +46,14 @@ export default function OrganizationDashboard() {
   }
 
   async function handleAddStaff() {
-    if (!addForm.name || !addForm.email) {
-      alert(' Name and email required');
+    if (!addForm.email) {
+      alert('Email required');
       return;
     }
 
     try {
       let endpoint = '/org-dashboard/staff/add-member';
-      let payload = { name: addForm.name, email: addForm.email, position: addForm.position };
+      let payload = { email: addForm.email, position: addForm.position };
 
       if (addForm.staffType === 'therapist') {
         endpoint = '/org-dashboard/staff/add-therapist';
@@ -62,13 +65,22 @@ export default function OrganizationDashboard() {
         endpoint = '/org-dashboard/staff/add-counselor';
       }
 
-      await api.post(endpoint, payload);
-      alert(' Staff member added successfully');
-      setAddForm({ staffType: 'therapist', name: '', email: '', position: '', specialization: '' });
+      const { data } = await api.post(endpoint, payload);
+      alert(data.message);
+      setAddForm({ staffType: 'therapist', email: '', position: '' });
       setActiveTab('team');
       fetchData();
     } catch (err) {
-      alert(' ' + (err.response?.data?.error || 'Failed to add staff member'));
+      alert(' ' + (err.response?.data?.error || 'Failed to invite staff member'));
+    }
+  }
+
+  async function handleCancelInvitation(id) {
+    try {
+      await api.delete(`/org-dashboard/invitations/${id}`);
+      setInvitations(invitations.filter((invitation) => invitation.id !== id));
+    } catch (err) {
+      alert(err.response?.data?.error || 'Failed to cancel the invitation');
     }
   }
 
@@ -308,6 +320,31 @@ export default function OrganizationDashboard() {
             className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
           />
 
+          {invitations.length > 0 && (
+            <div className="bg-white rounded-lg border border-slate-200 p-6">
+              <h3 className="font-bold text-slate-900">Invitations waiting for an answer</h3>
+              <p className="text-sm text-slate-600 mt-1">
+                Asha does not send an email. Ask each person to log in, or register, with the address below.
+              </p>
+              <ul className="mt-3 divide-y divide-slate-200">
+                {invitations.map((invitation) => (
+                  <li key={invitation.id} className="py-2 flex items-center justify-between gap-4 text-sm">
+                    <span className="text-slate-900">
+                      {invitation.email}
+                      {invitation.position ? ` (${invitation.position})` : ''}
+                    </span>
+                    <button
+                      onClick={() => handleCancelInvitation(invitation.id)}
+                      className="px-3 py-1 text-xs border border-slate-300 rounded text-slate-700 hover:bg-slate-50"
+                    >
+                      Cancel invitation
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           {/* Staff List */}
           {loading ? (
             <div className="text-center py-8 text-slate-600">Loading staff...</div>
@@ -418,7 +455,7 @@ export default function OrganizationDashboard() {
       {/* ADD STAFF TAB */}
       {activeTab === 'add-staff' && (
         <div className="max-w-2xl mx-auto bg-white rounded-lg border border-slate-200 p-6 space-y-4">
-          <h2 className="text-2xl font-bold text-slate-900"> Add Staff Member</h2>
+          <h2 className="text-2xl font-bold text-slate-900">Invite Staff Member</h2>
 
           <div>
             <label className="block text-sm font-medium text-slate-700 mb-2">Staff Type</label>
@@ -435,28 +472,19 @@ export default function OrganizationDashboard() {
             </select>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-sm font-medium text-slate-700 mb-2">Full Name</label>
-              <input
-                type="text"
-                placeholder="Enter name..."
-                value={addForm.name}
-                onChange={(e) => setAddForm({ ...addForm, name: e.target.value })}
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-              />
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium text-slate-700 mb-2">Email</label>
-              <input
-                type="email"
-                placeholder="Enter email..."
-                value={addForm.email}
-                onChange={(e) => setAddForm({ ...addForm, email: e.target.value })}
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-              />
-            </div>
+          <div>
+            <label htmlFor="staff-email" className="block text-sm font-medium text-slate-700 mb-2">Email</label>
+            <input
+              id="staff-email"
+              type="email"
+              placeholder="Enter email..."
+              value={addForm.email}
+              onChange={(e) => setAddForm({ ...addForm, email: e.target.value })}
+              className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+            <p className="text-sm text-slate-600 mt-2">
+              They join your team only after they log in with this email and accept.
+            </p>
           </div>
 
           {addForm.staffType === 'custom' && (
@@ -472,22 +500,11 @@ export default function OrganizationDashboard() {
             </div>
           )}
 
-          <div>
-            <label className="block text-sm font-medium text-slate-700 mb-2">Specialization (Optional)</label>
-            <input
-              type="text"
-              placeholder="e.g., Speech Therapy, ABA..."
-              value={addForm.specialization}
-              onChange={(e) => setAddForm({ ...addForm, specialization: e.target.value })}
-              className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-            />
-          </div>
-
           <button
             onClick={handleAddStaff}
             className="w-full px-4 py-3 bg-blue-600 text-white font-semibold rounded-lg hover:bg-blue-700 transition"
           >
-             Add Staff Member
+            Invite Staff Member
           </button>
         </div>
       )}

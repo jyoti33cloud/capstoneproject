@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import api from '../api';
+import AppointmentHistory, { ChangeText } from './AppointmentHistory';
 
 export default function TherapistAppointmentsManagement() {
   const [activeTab, setActiveTab] = useState('all');
@@ -20,6 +21,7 @@ export default function TherapistAppointmentsManagement() {
   // Notes form
   const [notesForm, setNotesForm] = useState({
     appointmentId: '',
+    progressNoteId: null,
     notes: ''
   });
 
@@ -57,7 +59,11 @@ export default function TherapistAppointmentsManagement() {
     try {
       const { data } = await api.get(`/therapist/appointments/${appointmentId}/details`);
       setSelectedAppointment(data);
-      setNotesForm({ appointmentId, notes: data.notes?.observations || '' });
+      setNotesForm({
+        appointmentId,
+        progressNoteId: data.notes?.id ?? null,
+        notes: data.notes?.observations || ''
+      });
     } catch (err) {
       alert(' Failed to load appointment details');
     }
@@ -70,8 +76,13 @@ export default function TherapistAppointmentsManagement() {
       fetchAppointments();
       setSelectedAppointment(null);
     } catch (err) {
-      alert(' Failed to accept appointment');
+      alert(' ' + (err.response?.data?.error || 'Failed to accept appointment'));
     }
+  }
+
+  function askReason(action) {
+    setReasonForm({ appointmentId: selectedAppointment.appointment.id, reason: '', action });
+    setSelectedAppointment(null);
   }
 
   async function handleRejectAppointment() {
@@ -89,7 +100,7 @@ export default function TherapistAppointmentsManagement() {
       fetchAppointments();
       setReasonForm({ appointmentId: '', reason: '' });
     } catch (err) {
-      alert(' Failed to reject appointment');
+      alert(' ' + (err.response?.data?.error || 'Failed to reject appointment'));
     }
   }
 
@@ -108,12 +119,12 @@ export default function TherapistAppointmentsManagement() {
           end_time: rescheduleForm.end_time || null
         }
       );
-      alert(' Appointment rescheduled');
+      alert(' Appointment rescheduled. The parent has been told.');
       fetchAppointments();
       setRescheduleForm({ appointmentId: '', appointment_date: '', start_time: '', end_time: '' });
       setSelectedAppointment(null);
     } catch (err) {
-      alert(' Failed to reschedule appointment');
+      alert(' ' + (err.response?.data?.error || 'Failed to reschedule appointment'));
     }
   }
 
@@ -124,7 +135,7 @@ export default function TherapistAppointmentsManagement() {
       fetchAppointments();
       setSelectedAppointment(null);
     } catch (err) {
-      alert(' Failed to mark appointment completed');
+      alert(' ' + (err.response?.data?.error || 'Failed to mark appointment completed'));
     }
   }
 
@@ -137,12 +148,12 @@ export default function TherapistAppointmentsManagement() {
     try {
       await api.put(
         `/therapist/appointments/${notesForm.appointmentId}/notes`,
-        { notes: notesForm.notes }
+        { notes: notesForm.notes, progress_note_id: notesForm.progressNoteId }
       );
       alert(' Notes saved');
       fetchAppointments();
       setSelectedAppointment(null);
-      setNotesForm({ appointmentId: '', notes: '' });
+      setNotesForm({ appointmentId: '', progressNoteId: null, notes: '' });
     } catch (err) {
       alert(' Failed to save notes');
     }
@@ -168,7 +179,7 @@ export default function TherapistAppointmentsManagement() {
       setReasonForm({ appointmentId: '', reason: '' });
       setSelectedAppointment(null);
     } catch (err) {
-      alert(' Failed to cancel appointment');
+      alert(' ' + (err.response?.data?.error || 'Failed to cancel appointment'));
     }
   }
 
@@ -177,13 +188,13 @@ export default function TherapistAppointmentsManagement() {
       const { data } = await api.post(`/therapist/appointments/${appointmentId}/send-reminder`);
       alert(' ' + data.message);
     } catch (err) {
-      alert(' Failed to send reminder');
+      alert(' ' + (err.response?.data?.error || 'Failed to send reminder'));
     }
   }
 
   const getStatusColor = (status) => {
     const colors = {
-      pending: 'bg-yellow-100 text-yellow-800',
+      requested: 'bg-yellow-100 text-yellow-800',
       confirmed: 'bg-green-100 text-green-800',
       completed: 'bg-blue-100 text-blue-800',
       cancelled: 'bg-red-100 text-red-800'
@@ -193,7 +204,7 @@ export default function TherapistAppointmentsManagement() {
 
   const getStatusLabel = (status) => {
     const labels = {
-      pending: ' Pending',
+      requested: ' Pending',
       confirmed: ' Confirmed',
       completed: ' Completed',
       cancelled: ' Cancelled'
@@ -216,9 +227,9 @@ export default function TherapistAppointmentsManagement() {
            All Appointments
         </button>
         <button
-          onClick={() => { setActiveTab('pending'); setCurrentPage(0); }}
+          onClick={() => { setActiveTab('requested'); setCurrentPage(0); }}
           className={`px-4 py-3 font-medium border-b-2 transition whitespace-nowrap ${
-            activeTab === 'pending'
+            activeTab === 'requested'
               ? 'border-blue-600 text-blue-600'
               : 'border-transparent text-slate-600 hover:text-slate-900'
           }`}
@@ -335,9 +346,10 @@ export default function TherapistAppointmentsManagement() {
               <h3 className="text-2xl font-bold text-slate-900">Appointment Details</h3>
               <button
                 onClick={() => setSelectedAppointment(null)}
+                aria-label="Close"
                 className="text-2xl text-slate-400 hover:text-slate-600"
               >
-                
+                ×
               </button>
             </div>
 
@@ -371,6 +383,23 @@ export default function TherapistAppointmentsManagement() {
                 </div>
               </div>
             </div>
+
+            <div className="bg-slate-50 p-4 rounded-lg text-sm text-slate-700">
+              {selectedAppointment.appointment.expires_at && ['requested', 'rescheduled', 'pending'].includes(selectedAppointment.appointment.status) && (
+                <p>Please answer by {new Date(selectedAppointment.appointment.expires_at).toLocaleString()}, or the request expires.</p>
+              )}
+              {selectedAppointment.appointment.pending_change && (
+                <p>Your organization has proposed a change to the parent: <ChangeText change={selectedAppointment.appointment.pending_change} /></p>
+              )}
+              <AppointmentHistory key={selectedAppointment.appointment.id} id={selectedAppointment.appointment.id} />
+            </div>
+
+            {selectedAppointment.appointment.notes && (
+              <div className="bg-slate-50 p-4 rounded-lg">
+                <h4 className="font-bold text-slate-900 mb-1"> Message from the parent</h4>
+                <p className="text-slate-700 whitespace-pre-line">{selectedAppointment.appointment.notes}</p>
+              </div>
+            )}
 
             {/* Notes Section */}
             <div className="bg-slate-50 p-4 rounded-lg">
@@ -434,7 +463,7 @@ export default function TherapistAppointmentsManagement() {
 
             {/* Action Buttons */}
             <div className="flex gap-2 flex-wrap">
-              {selectedAppointment.appointment.status === 'pending' && (
+              {['requested', 'rescheduled', 'pending'].includes(selectedAppointment.appointment.status) && (
                 <>
                   <button
                     onClick={() => handleAcceptAppointment(selectedAppointment.appointment.id)}
@@ -443,7 +472,7 @@ export default function TherapistAppointmentsManagement() {
                      Accept
                   </button>
                   <button
-                    onClick={() => setReasonForm({ ...reasonForm, appointmentId: selectedAppointment.appointment.id })}
+                    onClick={() => askReason('reject')}
                     className="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition text-sm"
                   >
                      Reject
@@ -459,12 +488,14 @@ export default function TherapistAppointmentsManagement() {
                   >
                      Reschedule
                   </button>
-                  <button
-                    onClick={() => handleSendReminder(selectedAppointment.appointment.id)}
-                    className="px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 transition text-sm"
-                  >
-                     Send Reminder
-                  </button>
+                  {selectedAppointment.appointment.status === 'confirmed' && (
+                    <button
+                      onClick={() => handleSendReminder(selectedAppointment.appointment.id)}
+                      className="px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 transition text-sm"
+                    >
+                       Send Reminder
+                    </button>
+                  )}
                 </>
               )}
 
@@ -484,9 +515,9 @@ export default function TherapistAppointmentsManagement() {
                  Save Notes
               </button>
 
-              {selectedAppointment.appointment.status !== 'cancelled' && (
+              {selectedAppointment.appointment.status === 'confirmed' && (
                 <button
-                  onClick={() => setReasonForm({ ...reasonForm, appointmentId: selectedAppointment.appointment.id })}
+                  onClick={() => askReason('cancel')}
                   className="px-4 py-2 bg-orange-600 text-white rounded-lg hover:bg-orange-700 transition text-sm"
                 >
                    Cancel
@@ -511,10 +542,10 @@ export default function TherapistAppointmentsManagement() {
             />
             <div className="flex gap-2">
               <button
-                onClick={handleRejectAppointment}
+                onClick={reasonForm.action === 'cancel' ? handleCancelAppointment : handleRejectAppointment}
                 className="flex-1 px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition"
               >
-                 Reject/Cancel
+                 {reasonForm.action === 'cancel' ? 'Cancel appointment' : 'Reject request'}
               </button>
               <button
                 onClick={() => setReasonForm({ appointmentId: '', reason: '' })}

@@ -1,5 +1,26 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import api from '../api';
+import { documentLabel } from './TherapistDocumentRequest';
+import { DocumentActions, DocumentFileInfo } from './VerificationDocuments';
+
+const STATUS_FILTERS = [
+  { id: 'pending', label: 'Pending' },
+  { id: 'pending_documents', label: 'Pending Documents' },
+  { id: 'approved', label: 'Approved' },
+  { id: 'rejected', label: 'Rejected' },
+  { id: 'revoked', label: 'Revoked' },
+  { id: 'all', label: 'All' }
+];
+
+const statusLabel = (status) => STATUS_FILTERS.find((s) => s.id === status)?.label || status || 'No profile';
+
+// Tabs with a "Find Therapist" box, and which therapists each one can act on.
+const ACTION_TABS = {
+  approve: (t) => t.verification_status !== 'approved' || t.new_qualification_count > 0,
+  reject: (t) => t.verification_status !== 'rejected',
+  'request-docs': () => true,
+  revoke: (t) => t.verification_status === 'approved'
+};
 
 export default function TherapistVerificationManagement() {
   const [activeTab, setActiveTab] = useState('view-applications');
@@ -8,7 +29,10 @@ export default function TherapistVerificationManagement() {
   const [selectedTherapist, setSelectedTherapist] = useState(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('pending');
+  const [statusCounts, setStatusCounts] = useState({});
   const [currentPage, setCurrentPage] = useState(0);
+  const latestFetch = useRef(0);
+  const [review, setReview] = useState(null); // What the administrator sees before approving
   const limit = 20;
 
   // Add therapist form
@@ -26,6 +50,7 @@ export default function TherapistVerificationManagement() {
   // Approval form
   const [approvalForm, setApprovalForm] = useState({
     therapistId: '',
+    therapistName: '',
     therapistSearch: '',
     approval_notes: ''
   });
@@ -33,6 +58,7 @@ export default function TherapistVerificationManagement() {
   // Rejection form
   const [rejectionForm, setRejectionForm] = useState({
     therapistId: '',
+    therapistName: '',
     therapistSearch: '',
     rejection_reason: ''
   });
@@ -40,6 +66,7 @@ export default function TherapistVerificationManagement() {
   // Request documents form
   const [requestDocsForm, setRequestDocsForm] = useState({
     therapistId: '',
+    therapistName: '',
     therapistSearch: '',
     document_types: [],
     message: ''
@@ -48,27 +75,51 @@ export default function TherapistVerificationManagement() {
   // Revoke verification form
   const [revokeForm, setRevokeForm] = useState({
     therapistId: '',
+    therapistName: '',
     therapistSearch: '',
     revocation_reason: ''
   });
 
+  const actionSearch = {
+    approve: approvalForm,
+    reject: rejectionForm,
+    'request-docs': requestDocsForm,
+    revoke: revokeForm
+  }[activeTab]?.therapistSearch;
+
   useEffect(() => {
     fetchTherapists();
-  }, [activeTab, searchTerm, statusFilter, currentPage]);
+  }, [activeTab, searchTerm, statusFilter, currentPage, actionSearch]);
 
   async function fetchTherapists() {
+    const fetchId = ++latestFetch.current;
+    const isActionTab = activeTab in ACTION_TABS;
     setLoading(true);
     try {
       const params = new URLSearchParams();
-      params.append('limit', limit);
-      params.append('offset', currentPage * limit);
-      params.append('status', statusFilter);
-      if (searchTerm) params.append('search', searchTerm);
+      if (isActionTab) {
+        // The "Find Therapist" boxes search every status, not just the list filter.
+        params.append('limit', 100);
+        params.append('status', activeTab === 'revoke' ? 'approved' : 'all');
+        if (actionSearch) params.append('search', actionSearch);
+      } else {
+        params.append('limit', limit);
+        params.append('offset', currentPage * limit);
+        params.append('status', statusFilter);
+        if (searchTerm) params.append('search', searchTerm);
+      }
 
       const { data } = await api.get(`/admin/therapist-verification/applications?${params}`);
-      setTherapists(data.applications);
+      if (fetchId !== latestFetch.current) return;
+      setTherapists(
+        isActionTab
+          ? data.applications.filter((t) => t.verification_status && ACTION_TABS[activeTab](t))
+          : data.applications
+      );
+      if (!isActionTab) setStatusCounts(data.status_counts || {});
       setLoading(false);
     } catch (err) {
+      if (fetchId !== latestFetch.current) return;
       console.error('Failed to fetch therapists:', err);
       setLoading(false);
     }
@@ -83,6 +134,18 @@ export default function TherapistVerificationManagement() {
     }
   }
 
+  // Approves what is shown, so it is loaded again for every approval.
+  async function selectForApproval({ id, name }) {
+    setReview(null);
+    setApprovalForm((form) => ({ ...form, therapistId: id, therapistName: name, therapistSearch: '' }));
+    try {
+      const { data } = await api.get(`/admin/therapist-verification/${id}/profile`);
+      setReview(data);
+    } catch (err) {
+      alert('Failed to load therapist profile');
+    }
+  }
+
   async function handleAddTherapistManually() {
     if (!addForm.name || !addForm.email || !addForm.specializations) {
       alert(' Name, email, and specializations required');
@@ -91,7 +154,7 @@ export default function TherapistVerificationManagement() {
 
     try {
       const { data } = await api.post('/admin/therapist-verification/add-manually', addForm);
-      alert(' Therapist added: ' + data.therapist.name);
+      alert(` ${data.therapist.name}: ${data.message}`);
       setAddForm({
         name: '',
         email: '',
@@ -110,21 +173,26 @@ export default function TherapistVerificationManagement() {
   }
 
   async function handleApproveTherapist() {
-    if (!approvalForm.therapistId) {
-      alert(' Please select a therapist');
-      return;
-    }
+    if (review?.user.id !== approvalForm.therapistId) return;
 
     try {
       const { data } = await api.put(
         `/admin/therapist-verification/${approvalForm.therapistId}/approve`,
-        { approval_notes: approvalForm.approval_notes }
+        {
+          approval_notes: approvalForm.approval_notes,
+          seen: {
+            qualification_id: Math.max(0, ...review.qualifications.map((q) => q.id)),
+            specializations: review.profile?.specializations,
+            years_experience: review.profile?.years_experience
+          }
+        }
       );
       alert(' Therapist approved: ' + data.message);
-      setApprovalForm({ therapistId: '', therapistSearch: '', approval_notes: '' });
+      setApprovalForm({ therapistId: '', therapistName: '', therapistSearch: '', approval_notes: '' });
       fetchTherapists();
     } catch (err) {
-      alert(' Failed to approve therapist');
+      alert(err.response?.data?.error || 'Failed to approve therapist');
+      if (err.response?.status === 409) selectForApproval({ id: approvalForm.therapistId, name: approvalForm.therapistName });
     }
   }
 
@@ -140,7 +208,7 @@ export default function TherapistVerificationManagement() {
         { rejection_reason: rejectionForm.rejection_reason }
       );
       alert(' Therapist rejected');
-      setRejectionForm({ therapistId: '', therapistSearch: '', rejection_reason: '' });
+      setRejectionForm({ therapistId: '', therapistName: '', therapistSearch: '', rejection_reason: '' });
       fetchTherapists();
     } catch (err) {
       alert(' ' + (err.response?.data?.error || 'Failed to reject therapist'));
@@ -162,10 +230,10 @@ export default function TherapistVerificationManagement() {
         }
       );
       alert(' Document request sent to therapist');
-      setRequestDocsForm({ therapistId: '', therapistSearch: '', document_types: [], message: '' });
+      setRequestDocsForm({ therapistId: '', therapistName: '', therapistSearch: '', document_types: [], message: '' });
       fetchTherapists();
     } catch (err) {
-      alert(' Failed to request documents');
+      alert(err.response?.data?.error || 'Failed to request documents');
     }
   }
 
@@ -185,10 +253,10 @@ export default function TherapistVerificationManagement() {
         { revocation_reason: revokeForm.revocation_reason }
       );
       alert(' Verification revoked');
-      setRevokeForm({ therapistId: '', therapistSearch: '', revocation_reason: '' });
+      setRevokeForm({ therapistId: '', therapistName: '', therapistSearch: '', revocation_reason: '' });
       fetchTherapists();
     } catch (err) {
-      alert(' Failed to revoke verification');
+      alert(err.response?.data?.error || 'Failed to revoke verification');
     }
   }
 
@@ -203,7 +271,7 @@ export default function TherapistVerificationManagement() {
       setSelectedTherapist(null);
       fetchTherapists();
     } catch (err) {
-      alert(' Failed to remove therapist');
+      alert(err.response?.data?.error || 'Failed to remove therapist');
     }
   }
 
@@ -307,23 +375,30 @@ export default function TherapistVerificationManagement() {
               />
             </div>
             <div>
-              <label className="block text-sm font-medium text-slate-700 mb-2">
+              <p id="status-filter-label" className="block text-sm font-medium text-slate-700 mb-2">
                 Filter by Status
-              </label>
-              <select
-                value={statusFilter}
-                onChange={(e) => {
-                  setStatusFilter(e.target.value);
-                  setCurrentPage(0);
-                }}
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-              >
-                <option value="pending">Pending</option>
-                <option value="pending_documents">Pending Documents</option>
-                <option value="approved">Approved</option>
-                <option value="rejected">Rejected</option>
-                <option value="all">All Status</option>
-              </select>
+              </p>
+              <div role="group" aria-labelledby="status-filter-label" className="flex flex-wrap gap-2">
+                {STATUS_FILTERS.map(({ id, label }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-pressed={statusFilter === id}
+                    onClick={() => {
+                      setStatusFilter(id);
+                      setCurrentPage(0);
+                    }}
+                    className={`px-3 py-2 text-sm font-medium rounded-lg border transition ${
+                      statusFilter === id
+                        ? 'bg-blue-600 border-blue-600 text-white'
+                        : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    {label}
+                    {id !== 'all' && ` (${statusCounts[id] || 0})`}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 
@@ -353,11 +428,15 @@ export default function TherapistVerificationManagement() {
                       <td className="px-6 py-3 text-sm text-slate-600">{therapist.specializations || ''}</td>
                       <td className="px-6 py-3 text-sm">
                         <span className={`px-3 py-1 rounded-full text-xs font-semibold ${getStatusColor(therapist.verification_status)}`}>
-                          {therapist.verification_status}
+                          {statusLabel(therapist.verification_status)}
                         </span>
+                        {therapist.new_qualification_count > 0 && (
+                          <p className="text-xs text-amber-700 mt-1">{therapist.new_qualification_count} new qualification(s) to review</p>
+                        )}
                       </td>
                       <td className="px-6 py-3 text-sm">
                         <span className="font-bold text-blue-600">{therapist.document_count || 0}</span>
+                        <RequestProgress therapist={therapist} />
                       </td>
                       <td className="px-6 py-3 text-sm space-y-2">
                         <button
@@ -403,9 +482,10 @@ export default function TherapistVerificationManagement() {
                   <h3 className="text-2xl font-bold text-slate-900">Therapist Profile</h3>
                   <button
                     onClick={() => setSelectedTherapist(null)}
+                    aria-label="Close"
                     className="text-2xl text-slate-400 hover:text-slate-600"
                   >
-                    
+                    ×
                   </button>
                 </div>
 
@@ -428,7 +508,7 @@ export default function TherapistVerificationManagement() {
                     <div>
                       <p className="text-xs text-slate-600">Status</p>
                       <p className={`font-semibold px-2 py-1 rounded text-xs ${getStatusColor(selectedTherapist.profile?.verification_status)}`}>
-                        {selectedTherapist.profile?.verification_status}
+                        {statusLabel(selectedTherapist.profile?.verification_status)}
                       </p>
                     </div>
                   </div>
@@ -461,27 +541,51 @@ export default function TherapistVerificationManagement() {
                   </div>
                 )}
 
+                {/* Document request */}
+                {selectedTherapist.document_request && (
+                  <div className="bg-blue-50 border border-blue-200 p-4 rounded-lg">
+                    <h4 className="font-bold text-slate-900 mb-1">Requested Documents</h4>
+                    <p className="text-sm text-slate-700 mb-3">
+                      {selectedTherapist.document_request.all_submitted
+                        ? 'All requested documents have been submitted and are ready for review.'
+                        : 'Waiting for the therapist to submit the remaining documents.'}
+                    </p>
+                    <ul className="space-y-1">
+                      {selectedTherapist.document_request.documents.map((doc) => (
+                        <li key={doc.document_type} className="flex justify-between text-sm">
+                          <span className="text-slate-900">{documentLabel(doc.document_type)}</span>
+                          <span className={doc.submitted ? 'text-green-700 font-semibold' : 'text-orange-700 font-semibold'}>
+                            {doc.submitted ? 'Submitted' : 'Not submitted'}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
                 {/* Documents */}
+                {selectedTherapist.can_view_documents === false && (
+                  <p className="bg-slate-50 p-4 rounded-lg text-sm text-slate-700">
+                    You do not have permission to view this therapist's documents.
+                  </p>
+                )}
                 {selectedTherapist.documents && selectedTherapist.documents.length > 0 && (
                   <div className="bg-slate-50 p-4 rounded-lg">
                     <h4 className="font-bold text-slate-900 mb-3"> Uploaded Documents ({selectedTherapist.documents.length})</h4>
                     <div className="space-y-2">
                       {selectedTherapist.documents.map((doc) => (
-                        <div key={doc.id} className="flex items-center justify-between bg-white p-3 rounded border border-slate-200">
+                        <div key={doc.id} className="flex items-center justify-between gap-4 bg-white p-3 rounded border border-slate-200">
                           <div>
                             <p className="font-semibold text-slate-900 capitalize">{doc.document_type}</p>
                             <p className="text-xs text-slate-600">
                               {doc.status} {new Date(doc.created_at).toLocaleDateString()}
                             </p>
+                            <DocumentFileInfo doc={doc} />
                           </div>
-                          <a
-                            href={doc.document_url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="px-3 py-1 text-xs bg-blue-500 text-white rounded hover:bg-blue-600"
-                          >
-                             View
-                          </a>
+                          <DocumentActions
+                            doc={doc}
+                            linkPath={`/admin/therapist-verification/documents/${doc.id}/link`}
+                          />
                         </div>
                       ))}
                     </div>
@@ -492,15 +596,7 @@ export default function TherapistVerificationManagement() {
                 {selectedTherapist.qualifications && selectedTherapist.qualifications.length > 0 && (
                   <div className="bg-slate-50 p-4 rounded-lg">
                     <h4 className="font-bold text-slate-900 mb-3"> Qualifications ({selectedTherapist.qualifications.length})</h4>
-                    <div className="space-y-2">
-                      {selectedTherapist.qualifications.map((qual) => (
-                        <div key={qual.id} className="bg-white p-3 rounded border border-slate-200">
-                          <p className="font-semibold text-slate-900">{qual.qualification_title}</p>
-                          <p className="text-sm text-slate-600">{qual.institution}</p>
-                          <p className="text-xs text-slate-500">{new Date(qual.completion_date).toLocaleDateString()}</p>
-                        </div>
-                      ))}
-                    </div>
+                    <QualificationList {...selectedTherapist} />
                   </div>
                 )}
 
@@ -514,10 +610,11 @@ export default function TherapistVerificationManagement() {
 
                 {/* Action Buttons */}
                 <div className="flex gap-2 flex-wrap">
-                  {selectedTherapist.profile?.verification_status !== 'approved' && (
+                  {(selectedTherapist.profile?.verification_status !== 'approved'
+                    || selectedTherapist.qualifications.some((qual) => !qual.reviewed)) && (
                     <button
                       onClick={() => {
-                        setApprovalForm({ ...approvalForm, therapistId: selectedTherapist.user.id });
+                        selectForApproval(selectedTherapist.user);
                         setActiveTab('approve');
                         setSelectedTherapist(null);
                       }}
@@ -529,7 +626,7 @@ export default function TherapistVerificationManagement() {
                   {selectedTherapist.profile?.verification_status !== 'rejected' && (
                     <button
                       onClick={() => {
-                        setRejectionForm({ ...rejectionForm, therapistId: selectedTherapist.user.id });
+                        setRejectionForm({ ...rejectionForm, therapistId: selectedTherapist.user.id, therapistName: selectedTherapist.user.name, therapistSearch: '' });
                         setActiveTab('reject');
                         setSelectedTherapist(null);
                       }}
@@ -540,7 +637,7 @@ export default function TherapistVerificationManagement() {
                   )}
                   <button
                     onClick={() => {
-                      setRequestDocsForm({ ...requestDocsForm, therapistId: selectedTherapist.user.id });
+                      setRequestDocsForm({ ...requestDocsForm, therapistId: selectedTherapist.user.id, therapistName: selectedTherapist.user.name, therapistSearch: '' });
                       setActiveTab('request-docs');
                       setSelectedTherapist(null);
                     }}
@@ -551,7 +648,7 @@ export default function TherapistVerificationManagement() {
                   {selectedTherapist.profile?.verification_status === 'approved' && (
                     <button
                       onClick={() => {
-                        setRevokeForm({ ...revokeForm, therapistId: selectedTherapist.user.id });
+                        setRevokeForm({ ...revokeForm, therapistId: selectedTherapist.user.id, therapistName: selectedTherapist.user.name, therapistSearch: '' });
                         setActiveTab('revoke');
                         setSelectedTherapist(null);
                       }}
@@ -694,37 +791,30 @@ export default function TherapistVerificationManagement() {
           </div>
 
           {approvalForm.therapistSearch && (
-            <div className="space-y-2 max-h-48 overflow-y-auto border border-slate-200 rounded-lg p-2">
-              {therapists
-                .filter(
-                  (t) =>
-                    t.name.toLowerCase().includes(approvalForm.therapistSearch.toLowerCase()) ||
-                    t.email.toLowerCase().includes(approvalForm.therapistSearch.toLowerCase())
-                )
-                .map((therapist) => (
-                  <div key={therapist.id} className="p-3 bg-slate-50 rounded-lg flex items-center justify-between hover:bg-slate-100">
-                    <div>
-                      <p className="font-semibold text-slate-900">{therapist.name}</p>
-                      <p className="text-xs text-slate-600">{therapist.email}</p>
-                    </div>
-                    <button
-                      onClick={() => setApprovalForm({ ...approvalForm, therapistId: therapist.id, therapistSearch: '' })}
-                      className="px-3 py-1 bg-blue-500 text-white text-xs rounded hover:bg-blue-600"
-                    >
-                      Select
-                    </button>
-                  </div>
-                ))}
-            </div>
+            <TherapistOptions
+              therapists={therapists}
+              loading={loading}
+              onSelect={selectForApproval}
+            />
           )}
 
           {approvalForm.therapistId && (
             <>
               <div className="p-4 bg-green-50 rounded-lg border border-green-200">
                 <p className="text-sm font-semibold text-green-900">
-                  Selected: {therapists.find((t) => t.id === approvalForm.therapistId)?.name}
+                  Selected: {approvalForm.therapistName}
                 </p>
               </div>
+
+              {review && (
+                <div className="bg-slate-50 p-4 rounded-lg space-y-3 text-sm">
+                  <p>Approving confirms what is listed here. Parents will see it.</p>
+                  <p><strong>Specializations:</strong> {review.profile?.specializations || 'None'}</p>
+                  <p><strong>Years of experience:</strong> {review.profile?.years_experience ?? 0}</p>
+                  <p><strong>Qualifications:</strong> {review.qualifications.length || 'None'}</p>
+                  <QualificationList {...review} />
+                </div>
+              )}
 
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-2"> Approval Notes (Optional)</label>
@@ -739,13 +829,14 @@ export default function TherapistVerificationManagement() {
 
               <button
                 onClick={handleApproveTherapist}
-                className="w-full px-4 py-3 bg-green-600 text-white font-semibold rounded-lg hover:bg-green-700 transition"
+                disabled={!review}
+                className="disabled:opacity-60 w-full px-4 py-3 bg-green-600 text-white font-semibold rounded-lg hover:bg-green-700 transition"
               >
                  Approve Therapist
               </button>
 
               <button
-                onClick={() => setApprovalForm({ therapistId: '', therapistSearch: '', approval_notes: '' })}
+                onClick={() => setApprovalForm({ therapistId: '', therapistName: '', therapistSearch: '', approval_notes: '' })}
                 className="w-full px-4 py-2 bg-slate-300 text-slate-700 rounded-lg hover:bg-slate-400 transition"
               >
                  Cancel
@@ -772,35 +863,18 @@ export default function TherapistVerificationManagement() {
           </div>
 
           {rejectionForm.therapistSearch && (
-            <div className="space-y-2 max-h-48 overflow-y-auto border border-slate-200 rounded-lg p-2">
-              {therapists
-                .filter(
-                  (t) =>
-                    t.name.toLowerCase().includes(rejectionForm.therapistSearch.toLowerCase()) ||
-                    t.email.toLowerCase().includes(rejectionForm.therapistSearch.toLowerCase())
-                )
-                .map((therapist) => (
-                  <div key={therapist.id} className="p-3 bg-slate-50 rounded-lg flex items-center justify-between hover:bg-slate-100">
-                    <div>
-                      <p className="font-semibold text-slate-900">{therapist.name}</p>
-                      <p className="text-xs text-slate-600">{therapist.email}</p>
-                    </div>
-                    <button
-                      onClick={() => setRejectionForm({ ...rejectionForm, therapistId: therapist.id, therapistSearch: '' })}
-                      className="px-3 py-1 bg-red-500 text-white text-xs rounded hover:bg-red-600"
-                    >
-                      Select
-                    </button>
-                  </div>
-                ))}
-            </div>
+            <TherapistOptions
+              therapists={therapists}
+              loading={loading}
+              onSelect={(t) => setRejectionForm({ ...rejectionForm, therapistId: t.id, therapistName: t.name, therapistSearch: '' })}
+            />
           )}
 
           {rejectionForm.therapistId && (
             <>
               <div className="p-4 bg-red-50 rounded-lg border border-red-200">
                 <p className="text-sm font-semibold text-red-900">
-                  Selected: {therapists.find((t) => t.id === rejectionForm.therapistId)?.name}
+                  Selected: {rejectionForm.therapistName}
                 </p>
               </div>
 
@@ -823,7 +897,7 @@ export default function TherapistVerificationManagement() {
               </button>
 
               <button
-                onClick={() => setRejectionForm({ therapistId: '', therapistSearch: '', rejection_reason: '' })}
+                onClick={() => setRejectionForm({ therapistId: '', therapistName: '', therapistSearch: '', rejection_reason: '' })}
                 className="w-full px-4 py-2 bg-slate-300 text-slate-700 rounded-lg hover:bg-slate-400 transition"
               >
                  Cancel
@@ -850,35 +924,18 @@ export default function TherapistVerificationManagement() {
           </div>
 
           {requestDocsForm.therapistSearch && (
-            <div className="space-y-2 max-h-48 overflow-y-auto border border-slate-200 rounded-lg p-2">
-              {therapists
-                .filter(
-                  (t) =>
-                    t.name.toLowerCase().includes(requestDocsForm.therapistSearch.toLowerCase()) ||
-                    t.email.toLowerCase().includes(requestDocsForm.therapistSearch.toLowerCase())
-                )
-                .map((therapist) => (
-                  <div key={therapist.id} className="p-3 bg-slate-50 rounded-lg flex items-center justify-between hover:bg-slate-100">
-                    <div>
-                      <p className="font-semibold text-slate-900">{therapist.name}</p>
-                      <p className="text-xs text-slate-600">{therapist.email}</p>
-                    </div>
-                    <button
-                      onClick={() => setRequestDocsForm({ ...requestDocsForm, therapistId: therapist.id, therapistSearch: '' })}
-                      className="px-3 py-1 bg-blue-500 text-white text-xs rounded hover:bg-blue-600"
-                    >
-                      Select
-                    </button>
-                  </div>
-                ))}
-            </div>
+            <TherapistOptions
+              therapists={therapists}
+              loading={loading}
+              onSelect={(t) => setRequestDocsForm({ ...requestDocsForm, therapistId: t.id, therapistName: t.name, therapistSearch: '' })}
+            />
           )}
 
           {requestDocsForm.therapistId && (
             <>
               <div className="p-4 bg-blue-50 rounded-lg border border-blue-200">
                 <p className="text-sm font-semibold text-blue-900">
-                  Selected: {therapists.find((t) => t.id === requestDocsForm.therapistId)?.name}
+                  Selected: {requestDocsForm.therapistName}
                 </p>
               </div>
 
@@ -911,7 +968,7 @@ export default function TherapistVerificationManagement() {
               </div>
 
               <div>
-                <label className="block text-sm font-medium text-slate-700 mb-2"> Message (Optional)</label>
+                <label className="block text-sm font-medium text-slate-700 mb-2"> Message (Optional, shown to the therapist)</label>
                 <textarea
                   placeholder="Additional message to therapist..."
                   value={requestDocsForm.message}
@@ -930,7 +987,7 @@ export default function TherapistVerificationManagement() {
               </button>
 
               <button
-                onClick={() => setRequestDocsForm({ therapistId: '', therapistSearch: '', document_types: [], message: '' })}
+                onClick={() => setRequestDocsForm({ therapistId: '', therapistName: '', therapistSearch: '', document_types: [], message: '' })}
                 className="w-full px-4 py-2 bg-slate-300 text-slate-700 rounded-lg hover:bg-slate-400 transition"
               >
                  Cancel
@@ -961,35 +1018,18 @@ export default function TherapistVerificationManagement() {
           </div>
 
           {revokeForm.therapistSearch && (
-            <div className="space-y-2 max-h-48 overflow-y-auto border border-slate-200 rounded-lg p-2">
-              {therapists
-                .filter(
-                  (t) =>
-                    t.name.toLowerCase().includes(revokeForm.therapistSearch.toLowerCase()) ||
-                    t.email.toLowerCase().includes(revokeForm.therapistSearch.toLowerCase())
-                )
-                .map((therapist) => (
-                  <div key={therapist.id} className="p-3 bg-slate-50 rounded-lg flex items-center justify-between hover:bg-slate-100">
-                    <div>
-                      <p className="font-semibold text-slate-900">{therapist.name}</p>
-                      <p className="text-xs text-slate-600">{therapist.email}</p>
-                    </div>
-                    <button
-                      onClick={() => setRevokeForm({ ...revokeForm, therapistId: therapist.id, therapistSearch: '' })}
-                      className="px-3 py-1 bg-red-500 text-white text-xs rounded hover:bg-red-600"
-                    >
-                      Select
-                    </button>
-                  </div>
-                ))}
-            </div>
+            <TherapistOptions
+              therapists={therapists}
+              loading={loading}
+              onSelect={(t) => setRevokeForm({ ...revokeForm, therapistId: t.id, therapistName: t.name, therapistSearch: '' })}
+            />
           )}
 
           {revokeForm.therapistId && (
             <>
               <div className="p-4 bg-red-50 rounded-lg border border-red-200">
                 <p className="text-sm font-semibold text-red-900">
-                  Selected: {therapists.find((t) => t.id === revokeForm.therapistId)?.name}
+                  Selected: {revokeForm.therapistName}
                 </p>
               </div>
 
@@ -1012,7 +1052,7 @@ export default function TherapistVerificationManagement() {
               </button>
 
               <button
-                onClick={() => setRevokeForm({ therapistId: '', therapistSearch: '', revocation_reason: '' })}
+                onClick={() => setRevokeForm({ therapistId: '', therapistName: '', therapistSearch: '', revocation_reason: '' })}
                 className="w-full px-4 py-2 bg-slate-300 text-slate-700 rounded-lg hover:bg-slate-400 transition"
               >
                  Cancel
@@ -1021,6 +1061,64 @@ export default function TherapistVerificationManagement() {
           )}
         </div>
       )}
+    </div>
+  );
+}
+
+// Shows how many of the requested documents a therapist has submitted.
+function RequestProgress({ therapist }) {
+  const { requested_document_count: requested, submitted_document_count: submitted } = therapist;
+  if (!requested) return null;
+
+  const ready = submitted >= requested;
+  return (
+    <span className={`block mt-1 text-xs font-semibold ${ready ? 'text-green-700' : 'text-orange-700'}`}>
+      {submitted} of {requested} requested submitted{ready && ' · Ready for review'}
+    </span>
+  );
+}
+
+function TherapistOptions({ therapists, loading, onSelect }) {
+  if (therapists.length === 0) {
+    return <p className="text-sm text-slate-600">{loading ? 'Searching...' : 'No matching therapists found'}</p>;
+  }
+
+  return (
+    <div className="space-y-2 max-h-48 overflow-y-auto border border-slate-200 rounded-lg p-2">
+      {therapists.map((therapist) => (
+        <div key={therapist.id} className="p-3 bg-slate-50 rounded-lg flex items-center justify-between hover:bg-slate-100">
+          <div>
+            <p className="font-semibold text-slate-900">{therapist.name}</p>
+            <p className="text-xs text-slate-600">{therapist.email} · {statusLabel(therapist.verification_status)}</p>
+            <RequestProgress therapist={therapist} />
+          </div>
+          <button
+            onClick={() => onSelect(therapist)}
+            className="px-3 py-1 bg-blue-500 text-white text-xs rounded hover:bg-blue-600"
+          >
+            Select
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function QualificationList({ qualifications, profile }) {
+  return (
+    <div className="space-y-2">
+      {qualifications.map((qual) => (
+        <div key={qual.id} className="bg-white p-3 rounded border border-slate-200">
+          <p className="font-semibold text-slate-900">
+            {qual.title}
+            {profile?.is_verified && !qual.reviewed && (
+              <span className="ml-2 px-2 py-0.5 bg-amber-100 text-amber-800 text-xs rounded">New since approval</span>
+            )}
+          </p>
+          <p className="text-sm text-slate-600">{[qual.qualification_type, qual.issuing_organization].filter(Boolean).join(' · ')}</p>
+          {qual.issue_date && <p className="text-xs text-slate-500">{new Date(qual.issue_date).toLocaleDateString()}</p>}
+        </div>
+      ))}
     </div>
   );
 }

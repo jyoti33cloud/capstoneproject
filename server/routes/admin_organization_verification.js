@@ -1,6 +1,7 @@
-const router = require('express').Router();
+const router = require('../lib/router')();
 const pool = require('../db');
 const { authRequired, isAuthorizedAdmin: isAdmin } = require('../middleware/auth');
+const { requireMainAdmin } = require('../middleware/adminPermissions');
 
 // CREATE - Add organization
 router.post('/add', authRequired, isAdmin, async (req, res) => {
@@ -330,34 +331,41 @@ router.put('/:id/update', authRequired, isAdmin, async (req, res) => {
 });
 
 // DELETE - Remove organization
-router.delete('/:id/remove', authRequired, isAdmin, async (req, res) => {
+// Its appointments are kept, but a trigger marks them for review and no organization
+// can see them any more. The audit log is the only record of which ones it had.
+router.delete('/:id/remove', authRequired, isAdmin, requireMainAdmin, async (req, res) => {
+  let client;
   try {
-    // Delete related data
-    await pool.query('DELETE FROM organization_services WHERE organization_id = $1', [req.params.id]);
-    await pool.query('DELETE FROM verification_documents WHERE organization_id = $1', [req.params.id]);
-    await pool.query('DELETE FROM organization_details WHERE organization_id = $1', [req.params.id]);
-
-    // Delete organization
-    const { rows } = await pool.query(
-      'DELETE FROM organizations WHERE id = $1 RETURNING id, name',
-      [req.params.id]
-    );
-
+    client = await pool.connect();
+    await client.query('BEGIN');
+    // The lock keeps new appointments out until this has finished.
+    const { rows } = await client.query('SELECT name FROM organizations WHERE id = $1 FOR UPDATE', [req.params.id]);
     if (!rows.length) {
+      await client.query('ROLLBACK');
       return res.status(404).json({ error: 'Organization not found' });
     }
 
-    // Log action
-    await pool.query(
-      `INSERT INTO audit_logs (admin_id, action, entity_type, entity_id)
-       VALUES ($1, $2, $3, $4)`,
-      [req.user.id, 'REMOVE_ORGANIZATION', 'organizations', req.params.id]
+    const { rows: appointments } = await client.query(
+      'SELECT id FROM appointment_slots WHERE organization_id = $1 ORDER BY id',
+      [req.params.id]
     );
+    // Also deletes its services, documents, details, members, invitations and events.
+    await client.query('DELETE FROM organizations WHERE id = $1', [req.params.id]);
+    await client.query(
+      `INSERT INTO audit_logs (admin_id, action, entity_type, entity_id, changes)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [req.user.id, 'REMOVE_ORGANIZATION', 'organizations', req.params.id,
+        JSON.stringify({ name: rows[0].name, appointments_for_review: appointments.map((row) => row.id) })]
+    );
+    await client.query('COMMIT');
 
     res.json({ message: 'Organization removed permanently' });
   } catch (err) {
+    await client?.query('ROLLBACK').catch(() => {});
     console.error(err);
     res.status(500).json({ error: 'Failed to remove organization' });
+  } finally {
+    client?.release();
   }
 });
 

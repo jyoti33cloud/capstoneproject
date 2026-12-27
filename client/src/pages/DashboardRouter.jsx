@@ -4,6 +4,7 @@ import Home from './Home';
 import TherapistDashboard from './dashboards/TherapistDashboard';
 import AdminDashboard from './dashboards/AdminDashboard';
 import OrgAdminDashboard from './dashboards/OrgAdminDashboard';
+import OrganizationInvitations from '../components/OrganizationInvitations';
 
 export default function DashboardRouter() {
   const { user } = useAuth();
@@ -15,9 +16,9 @@ export default function DashboardRouter() {
   // Route based on user role
   switch (user.role) {
     case 'parent':
-      return <Home />;
+      return <><OrganizationInvitations /><Home /></>;
     case 'therapist':
-      return <TherapistDashboard />;
+      return <><OrganizationInvitations /><TherapistDashboard /></>;
     case 'admin':
       return <AdminDashboard />;
     case 'organization_admin':

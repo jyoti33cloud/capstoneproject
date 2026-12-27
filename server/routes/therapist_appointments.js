@@ -1,6 +1,9 @@
-const router = require('express').Router();
+const router = require('../lib/router')();
 const pool = require('../db');
 const { authRequired } = require('../middleware/auth');
+const booking = require('../lib/booking');
+const { limitMessages } = require('../lib/rateLimits');
+const emails = require('../services/emailService');
 
 // Middleware: Check if therapist
 async function isTherapist(req, res, next) {
@@ -51,7 +54,7 @@ router.get('/overview', authRequired, isTherapist, async (req, res) => {
       // Pending appointment requests
       pool.query(
         `SELECT COUNT(*) as count FROM appointment_slots
-         WHERE therapist_id = $1 AND status = 'pending'`,
+         WHERE therapist_id = $1 AND status IN ('requested', 'rescheduled', 'pending')`,
         [therapistId]
       ),
 
@@ -190,114 +193,42 @@ router.get('/all', authRequired, isTherapist, async (req, res) => {
 });
 
 // UPDATE - Accept appointment
-router.put('/:id/accept', authRequired, isTherapist, async (req, res) => {
-  const therapistId = req.user.id;
-
-  try {
-    const { rows } = await pool.query(
-      `UPDATE appointment_slots
-       SET status = $1, updated_at = NOW()
-       WHERE id = $2 AND therapist_id = $3
-       RETURNING *`,
-      ['confirmed', req.params.id, therapistId]
-    );
-
-    if (!rows.length) {
-      return res.status(404).json({ error: 'Appointment not found' });
-    }
-
-    res.json({ appointment: rows[0], message: 'Appointment accepted' });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Failed to accept appointment' });
-  }
-});
+router.put('/:id/accept', authRequired, isTherapist, booking.respond('Failed to accept appointment', async (req) => ({
+  appointment: await booking.accept(req.user, Number(req.params.id)), message: 'Appointment accepted'
+})));
 
 // UPDATE - Reject appointment
-router.put('/:id/reject', authRequired, isTherapist, async (req, res) => {
-  const { reason } = req.body;
-  const therapistId = req.user.id;
-
-  try {
-    const { rows } = await pool.query(
-      `UPDATE appointment_slots
-       SET status = $1, cancellation_reason = $2, updated_at = NOW()
-       WHERE id = $3 AND therapist_id = $4
-       RETURNING *`,
-      ['cancelled', reason || 'Rejected by therapist', req.params.id, therapistId]
-    );
-
-    if (!rows.length) {
-      return res.status(404).json({ error: 'Appointment not found' });
-    }
-
-    res.json({ appointment: rows[0], message: 'Appointment rejected' });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Failed to reject appointment' });
-  }
-});
+router.put('/:id/reject', authRequired, isTherapist, booking.respond('Failed to reject appointment', async (req) => ({
+  appointment: await booking.endByTherapist(req.user, Number(req.params.id), req.body?.reason, { reject: true }),
+  message: 'Appointment rejected'
+})));
 
 // UPDATE - Reschedule appointment
-router.put('/:id/reschedule', authRequired, isTherapist, async (req, res) => {
-  const { appointment_date, start_time, end_time } = req.body;
-  const therapistId = req.user.id;
-
-  if (!appointment_date || !start_time) {
-    return res.status(400).json({ error: 'New date and time required' });
-  }
-
-  try {
-    const { rows } = await pool.query(
-      `UPDATE appointment_slots
-       SET appointment_date = $1, start_time = $2, end_time = $3, updated_at = NOW()
-       WHERE id = $4 AND therapist_id = $5
-       RETURNING *`,
-      [appointment_date, start_time, end_time || null, req.params.id, therapistId]
-    );
-
-    if (!rows.length) {
-      return res.status(404).json({ error: 'Appointment not found' });
-    }
-
-    res.json({ appointment: rows[0], message: 'Appointment rescheduled' });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Failed to reschedule appointment' });
-  }
-});
+router.put('/:id/reschedule', authRequired, isTherapist, booking.respond('Failed to reschedule appointment', async (req) => {
+  const { appointment_date: date, start_time: start, end_time: end } = req.body;
+  return {
+    appointment: await booking.moveByTherapist(req.user, Number(req.params.id), { date, start, end }),
+    message: 'Appointment rescheduled'
+  };
+}));
 
 // UPDATE - Mark appointment completed
-router.put('/:id/complete', authRequired, isTherapist, async (req, res) => {
-  const therapistId = req.user.id;
+router.put('/:id/complete', authRequired, isTherapist, booking.respond('Failed to mark appointment completed', async (req) => ({
+  appointment: await booking.complete(req.user, Number(req.params.id)), message: 'Appointment marked as completed'
+})));
 
-  try {
-    const { rows } = await pool.query(
-      `UPDATE appointment_slots
-       SET status = $1, updated_at = NOW()
-       WHERE id = $2 AND therapist_id = $3
-       RETURNING *`,
-      ['completed', req.params.id, therapistId]
-    );
-
-    if (!rows.length) {
-      return res.status(404).json({ error: 'Appointment not found' });
-    }
-
-    res.json({ appointment: rows[0], message: 'Appointment marked as completed' });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Failed to mark appointment completed' });
-  }
-});
-
-// UPDATE - Add/Update appointment notes
+// UPDATE - Add/Update one appointment note
+// progress_note_id: an id updates that note, null adds a new note. If omitted,
+// the appointment's only note is updated; with several notes the request is refused.
 router.put('/:id/notes', authRequired, isTherapist, async (req, res) => {
-  const { notes } = req.body;
+  const { notes, progress_note_id: noteId } = req.body;
   const therapistId = req.user.id;
 
   if (!notes) {
     return res.status(400).json({ error: 'Notes required' });
+  }
+  if (noteId !== undefined && noteId !== null && !(Number.isInteger(noteId) && noteId > 0)) {
+    return res.status(400).json({ error: 'Invalid progress note ID' });
   }
 
   try {
@@ -313,21 +244,32 @@ router.put('/:id/notes', authRequired, isTherapist, async (req, res) => {
 
     const { parent_id, appointment_date } = appt.rows[0];
 
-    // Check if progress note exists
-    const existing = await pool.query(
-      `SELECT id FROM progress_notes WHERE appointment_id = $1`,
-      [req.params.id]
-    );
+    let targetId = noteId;
+    if (targetId === undefined) {
+      const existing = await pool.query(
+        `SELECT id FROM progress_notes WHERE appointment_id = $1 LIMIT 2`,
+        [req.params.id]
+      );
+      if (existing.rowCount > 1) {
+        return res.status(409).json({
+          error: 'This appointment has several notes. Specify progress_note_id.'
+        });
+      }
+      targetId = existing.rows[0]?.id ?? null;
+    }
 
     let result;
-    if (existing.rowCount) {
+    if (targetId !== null) {
       result = await pool.query(
         `UPDATE progress_notes
          SET observations = $1, updated_at = NOW()
-         WHERE appointment_id = $2
+         WHERE id = $2 AND appointment_id = $3
          RETURNING *`,
-        [notes, req.params.id]
+        [notes, targetId, req.params.id]
       );
+      if (!result.rowCount) {
+        return res.status(404).json({ error: 'Progress note not found' });
+      }
     } else {
       result = await pool.query(
         `INSERT INTO progress_notes (appointment_id, therapist_id, parent_id, session_date, observations, created_at)
@@ -345,29 +287,10 @@ router.put('/:id/notes', authRequired, isTherapist, async (req, res) => {
 });
 
 // DELETE - Cancel appointment
-router.put('/:id/cancel', authRequired, isTherapist, async (req, res) => {
-  const { reason } = req.body;
-  const therapistId = req.user.id;
-
-  try {
-    const { rows } = await pool.query(
-      `UPDATE appointment_slots
-       SET status = $1, cancellation_reason = $2, updated_at = NOW()
-       WHERE id = $3 AND therapist_id = $4
-       RETURNING *`,
-      ['cancelled', reason || 'Cancelled by therapist', req.params.id, therapistId]
-    );
-
-    if (!rows.length) {
-      return res.status(404).json({ error: 'Appointment not found' });
-    }
-
-    res.json({ appointment: rows[0], message: 'Appointment cancelled' });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Failed to cancel appointment' });
-  }
-});
+router.put('/:id/cancel', authRequired, isTherapist, booking.respond('Failed to cancel appointment', async (req) => ({
+  appointment: await booking.endByTherapist(req.user, Number(req.params.id), req.body?.reason, { reject: false }),
+  message: 'Appointment cancelled'
+})));
 
 // READ - Get appointment details with notes
 router.get('/:id/details', authRequired, isTherapist, async (req, res) => {
@@ -376,14 +299,16 @@ router.get('/:id/details', authRequired, isTherapist, async (req, res) => {
   try {
     const [appointmentRes, notesRes] = await Promise.all([
       pool.query(
-        `SELECT aps.*, u.name as parent_name, u.email as parent_email
+        `SELECT aps.*, u.name as parent_name, u.email as parent_email,
+                CASE WHEN ${booking.IS_WAITING('aps')} THEN ${booking.expiresAt('aps')} END as expires_at
          FROM appointment_slots aps
          JOIN users u ON aps.parent_id = u.id
          WHERE aps.id = $1 AND aps.therapist_id = $2`,
         [req.params.id, therapistId]
       ),
       pool.query(
-        `SELECT * FROM progress_notes WHERE appointment_id = $1`,
+        `SELECT * FROM progress_notes WHERE appointment_id = $1
+         ORDER BY created_at DESC, id DESC LIMIT 1`,
         [req.params.id]
       )
     ]);
@@ -393,7 +318,7 @@ router.get('/:id/details', authRequired, isTherapist, async (req, res) => {
     }
 
     res.json({
-      appointment: appointmentRes.rows[0],
+      appointment: (await booking.withChanges(appointmentRes.rows))[0],
       notes: notesRes.rows[0] || null
     });
   } catch (err) {
@@ -407,9 +332,19 @@ router.get('/calendar/month', authRequired, isTherapist, async (req, res) => {
   const { year, month } = req.query;
   const therapistId = req.user.id;
 
+  if (!/^[1-9]\d{3}$/.test(year) || !/^(0?[1-9]|1[0-2])$/.test(month)) {
+    return res.status(400).json({
+      error: 'Valid year (four digits) and month (1-12) query parameters are required'
+    });
+  }
+
   try {
-    const startDate = new Date(year, month - 1, 1).toISOString().split('T')[0];
-    const endDate = new Date(year, month, 0).toISOString().split('T')[0];
+    // Built without local-time Date conversion, which shifts the range by a day
+    // when the server is not running in UTC.
+    const lastDay = new Date(Date.UTC(Number(year), Number(month), 0)).getUTCDate();
+    const yearMonth = `${year}-${String(month).padStart(2, '0')}`;
+    const startDate = `${yearMonth}-01`;
+    const endDate = `${yearMonth}-${lastDay}`;
 
     const { rows } = await pool.query(
       `SELECT appointment_date, status, COUNT(*) as count
@@ -427,36 +362,19 @@ router.get('/calendar/month', authRequired, isTherapist, async (req, res) => {
   }
 });
 
-// READ - Send appointment reminder
-router.post('/:id/send-reminder', authRequired, isTherapist, async (req, res) => {
-  const therapistId = req.user.id;
-
-  try {
-    // Get appointment and parent details
-    const { rows } = await pool.query(
-      `SELECT aps.*, u.email as parent_email, u.name as parent_name
-       FROM appointment_slots aps
-       JOIN users u ON aps.parent_id = u.id
-       WHERE aps.id = $1 AND aps.therapist_id = $2`,
-      [req.params.id, therapistId]
-    );
-
-    if (!rows.length) {
-      return res.status(404).json({ error: 'Appointment not found' });
-    }
-
-    const appointment = rows[0];
-
-    // In production, integrate with email service
-    // For now, just return success
-    res.json({
-      message: `Reminder sent to ${appointment.parent_name} at ${appointment.parent_email}`,
-      appointment: appointment
-    });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Failed to send reminder' });
-  }
-});
+// Send appointment reminder: a message in Asha, and an email if email is set up.
+// The answer says which of them really went out.
+router.post('/:id/send-reminder', authRequired, isTherapist, limitMessages, booking.respond('Failed to send reminder', async (req) => {
+  const appointment = await booking.remind(req.user, Number(req.params.id));
+  const { rows: [parent] } = await pool.query('SELECT name, email FROM users WHERE id = $1', [appointment.parent_id]);
+  const emailed = await emails.sendAppointmentReminder(
+    parent.email, parent.name, req.user.name, appointment.date, `${appointment.start} (Nepal time)`) === true;
+  return {
+    emailed,
+    message: emailed
+      ? `Reminder sent to ${parent.name} in Asha and by email`
+      : `Reminder sent to ${parent.name} in Asha. No email was sent.`
+  };
+}));
 
 module.exports = router;

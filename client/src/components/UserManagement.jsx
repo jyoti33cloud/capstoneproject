@@ -101,13 +101,35 @@ export default function UserManagement() {
     }
   }
 
+  // Accounts added by an admin have no login until one is connected here.
+  async function handleConnectLogin(supabaseUid) {
+    try {
+      const { data } = await api.post(
+        `/admin/users/${selectedUser.id}/link-login`,
+        supabaseUid ? { supabase_uid: supabaseUid } : {}
+      );
+      alert(data.message);
+      setSelectedUser({ ...selectedUser, login_linked: true });
+    } catch (err) {
+      if (err.response?.data?.code === 'LOGIN_EXISTS') {
+        const uid = window.prompt(
+          'Someone has already registered a login with this email. Contact the account holder and confirm it is theirs. ' +
+            'Then paste its User UID from Supabase > Authentication > Users:'
+        );
+        if (uid?.trim()) await handleConnectLogin(uid.trim());
+        return;
+      }
+      alert(err.response?.data?.error || 'Failed to connect the login');
+    }
+  }
+
   async function handleChangeRole(userId, newRole) {
     try {
       await api.put(`/admin/users/${userId}/role`, { role: newRole });
       alert(' User role changed to: ' + newRole);
       fetchUsers();
     } catch (err) {
-      alert(' Failed to change role');
+      alert(' ' + (err.response?.data?.error || 'Failed to change role'));
     }
   }
 
@@ -118,7 +140,7 @@ export default function UserManagement() {
       alert(' User deactivated');
       fetchUsers();
     } catch (err) {
-      alert(' Failed to deactivate user');
+      alert(err.response?.data?.error || 'Failed to deactivate user');
     }
   }
 
@@ -128,18 +150,21 @@ export default function UserManagement() {
       alert(' User activated');
       fetchUsers();
     } catch (err) {
-      alert(' Failed to activate user');
+      alert(err.response?.data?.error || 'Failed to activate user');
     }
   }
 
   async function handleDeleteUser(userId) {
-    if (!window.confirm(' Are you sure? This will PERMANENTLY DELETE the user!')) return;
+    if (!window.confirm(
+      'This will PERMANENTLY DELETE the user, with their messages, posts and documents. ' +
+        'People who have appointments or therapy notes cannot be deleted, only deactivated. Delete anyway?'
+    )) return;
     try {
       await api.delete(`/admin/users/${userId}/delete`);
       alert(' User permanently deleted');
       fetchUsers();
     } catch (err) {
-      alert(' Failed to delete user');
+      alert(err.response?.data?.error || 'Failed to delete user');
     }
   }
 
@@ -150,7 +175,7 @@ export default function UserManagement() {
       alert(' User soft deleted');
       fetchUsers();
     } catch (err) {
-      alert(' Failed to soft delete user');
+      alert(err.response?.data?.error || 'Failed to soft delete user');
     }
   }
 
@@ -259,6 +284,11 @@ export default function UserManagement() {
                         <span className="px-3 py-1 rounded-full text-xs font-semibold bg-blue-100 text-blue-800">
                           {user.role}
                         </span>
+                        {(user.banned || user.deactivated_at) && (
+                          <span className="block mt-1 text-xs font-semibold text-red-700">
+                            {user.banned ? 'Banned' : 'Deactivated'}
+                          </span>
+                        )}
                       </td>
                       <td className="px-6 py-3 text-sm text-slate-600">{user.city || ''}</td>
                       <td className="px-6 py-3 text-sm space-y-2">
@@ -268,12 +298,21 @@ export default function UserManagement() {
                         >
                            View Profile
                         </button>
-                        <button
-                          onClick={() => handleDeactivateUser(user.id)}
-                          className="block w-full px-3 py-1 text-xs bg-yellow-500 text-white rounded hover:bg-yellow-600 transition"
-                        >
-                          ⏸ Deactivate
-                        </button>
+                        {user.deactivated_at ? (
+                          <button
+                            onClick={() => handleActivateUser(user.id)}
+                            className="block w-full px-3 py-1 text-xs bg-green-600 text-white rounded hover:bg-green-700 transition"
+                          >
+                            Activate
+                          </button>
+                        ) : (
+                          <button
+                            onClick={() => handleDeactivateUser(user.id)}
+                            className="block w-full px-3 py-1 text-xs bg-yellow-500 text-white rounded hover:bg-yellow-600 transition"
+                          >
+                            ⏸ Deactivate
+                          </button>
+                        )}
                         <button
                           onClick={() => handleDeleteUser(user.id)}
                           className="block w-full px-3 py-1 text-xs bg-red-500 text-white rounded hover:bg-red-600 transition"
@@ -346,6 +385,20 @@ export default function UserManagement() {
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
                 </div>
+
+                {selectedUser.login_linked === false && (
+                  <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-4">
+                    <p className="text-sm text-yellow-900">
+                      This account has no login yet. Check the email address above before sending an invitation.
+                    </p>
+                    <button
+                      onClick={() => handleConnectLogin()}
+                      className="mt-3 px-4 py-2 bg-blue-600 text-white text-sm rounded-lg hover:bg-blue-700 transition"
+                    >
+                      Send Login Invitation
+                    </button>
+                  </div>
+                )}
 
                 <div className="flex gap-2">
                   <button

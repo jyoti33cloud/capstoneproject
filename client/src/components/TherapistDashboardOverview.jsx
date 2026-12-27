@@ -1,7 +1,8 @@
 import { useState, useEffect } from 'react';
 import api from '../api';
+import { documentRequestLabel } from './TherapistDocumentRequest';
 
-export default function TherapistDashboardOverview() {
+export default function TherapistDashboardOverview({ documentRequest }) {
   const [overview, setOverview] = useState(null);
   const [dashboardCards, setDashboardCards] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -70,7 +71,11 @@ export default function TherapistDashboardOverview() {
           />
           <MetricCard
             label="Verification Status"
-            value={overview?.verification_status?.charAt(0).toUpperCase() + overview?.verification_status?.slice(1)}
+            value={
+              overview?.verification_status === 'pending_documents'
+                ? documentRequestLabel(documentRequest)
+                : overview?.verification_status?.charAt(0).toUpperCase() + overview?.verification_status?.slice(1)
+            }
             icon={
               overview?.verification_status === 'approved' ? '' :
               overview?.verification_status === 'pending' ? '' :
@@ -78,7 +83,7 @@ export default function TherapistDashboardOverview() {
             }
             color={
               overview?.verification_status === 'approved' ? 'green' :
-              overview?.verification_status === 'pending' ? 'yellow' : 'red'
+              overview?.verification_status?.startsWith('pending') ? 'yellow' : 'red'
             }
             subtext="Your verification"
           />
@@ -153,8 +158,8 @@ export default function TherapistDashboardOverview() {
         </div>
       </div>
 
-      {/* Status Section */}
-      {overview?.verification_status !== 'approved' && (
+      {/* Status Section. The dashboard shows its own notice for pending_documents. */}
+      {!['approved', 'pending_documents'].includes(overview?.verification_status) && (
         <div className={`rounded-2xl p-6 border-2 ${
           overview?.verification_status === 'pending'
             ? 'bg-yellow-50 border-yellow-200'

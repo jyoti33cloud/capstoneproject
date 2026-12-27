@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import api from '../api';
+import { formatDay, formatHours, formatMonth, formatPercent } from '../utils/reportFormat';
 
 export default function OrgReportsManagement() {
   const [activeTab, setActiveTab] = useState('overview');
@@ -42,70 +43,44 @@ export default function OrgReportsManagement() {
   }
 
   async function exportToPDF() {
+    const element = document.getElementById('report-content');
+    if (!element) {
+      alert('Report content not found');
+      return;
+    }
+
     try {
-      const jspdfModule = await import('jspdf');
-      const html2canvasModule = await import('html2canvas');
-
-      const jsPDF = jspdfModule.jsPDF;
-      const html2canvas = html2canvasModule.default;
-
-      const element = document.getElementById('report-content');
-      if (!element) {
-        alert('Report content not found');
-        return;
-      }
-
-      const canvas = await html2canvas(element);
-      const imgData = canvas.toDataURL('image/png');
-      const pdf = new jsPDF('p', 'mm', 'a4');
-      const imgWidth = 210;
-      const imgHeight = (canvas.height * imgWidth) / canvas.width;
-
-      pdf.addImage(imgData, 'PNG', 0, 0, imgWidth, imgHeight);
-      pdf.save(`Organization-Report-${new Date().toISOString().split('T')[0]}.pdf`);
+      const { exportReportToPdf } = await import('../utils/reportPdf');
+      await exportReportToPdf(element, `Organization-Report-${new Date().toISOString().split('T')[0]}.pdf`);
       alert('Report exported to PDF successfully');
     } catch (err) {
       console.error('PDF export error:', err);
-      alert('PDF export requires jspdf and html2canvas libraries. Install with: npm install jspdf html2canvas');
+      alert('The PDF file could not be created. Please try again.');
     }
   }
 
   async function exportToExcel() {
-    try {
-      const xlsxModule = await import('xlsx');
-      const XLSX = xlsxModule.default;
+    const hasData = {
+      overview: reportData,
+      clients: clientsData.length > 0,
+      therapists: therapistsData.length > 0,
+      trends: revenueData
+    }[activeTab];
+    if (!hasData) {
+      alert('There is no data to export');
+      return;
+    }
 
-      if (activeTab === 'overview') {
-        const ws = XLSX.utils.json_to_sheet([
-          { Category: 'Clients Served', Value: reportData?.clients_served?.total_clients },
-          { Category: 'Active Clients (30d)', Value: reportData?.clients_served?.active_clients_30d },
-          { Category: 'Active Clients (7d)', Value: reportData?.clients_served?.active_clients_7d },
-          { Category: 'Total Sessions', Value: reportData?.therapy_sessions?.total_sessions },
-          { Category: 'Completed Sessions', Value: reportData?.therapy_sessions?.completed_sessions },
-          { Category: 'Completion Rate', Value: `${reportData?.appointment_statistics?.completion_rate}%` },
-          { Category: 'Cancellation Rate', Value: `${reportData?.appointment_statistics?.cancellation_rate}%` },
-          { Category: 'Total Events', Value: reportData?.workshop_attendance?.total_events },
-          { Category: 'Total Registrations', Value: reportData?.workshop_attendance?.total_registrations },
-          { Category: 'Attendance Rate', Value: `${reportData?.workshop_attendance?.attendance_rate}%` }
-        ]);
-        const wb = XLSX.utils.book_new();
-        XLSX.utils.book_append_sheet(wb, ws, 'Overview');
-        XLSX.writeFile(wb, `Organization-Report-${new Date().toISOString().split('T')[0]}.xlsx`);
-      } else if (activeTab === 'clients') {
-        const ws = XLSX.utils.json_to_sheet(clientsData);
-        const wb = XLSX.utils.book_new();
-        XLSX.utils.book_append_sheet(wb, ws, 'Clients');
-        XLSX.writeFile(wb, `Clients-Report-${new Date().toISOString().split('T')[0]}.xlsx`);
-      } else if (activeTab === 'therapists') {
-        const ws = XLSX.utils.json_to_sheet(therapistsData);
-        const wb = XLSX.utils.book_new();
-        XLSX.utils.book_append_sheet(wb, ws, 'Therapists');
-        XLSX.writeFile(wb, `Therapists-Report-${new Date().toISOString().split('T')[0]}.xlsx`);
-      }
+    try {
+      const excel = await import('../utils/reportExcel');
+      if (activeTab === 'overview') await excel.exportOverview(reportData);
+      else if (activeTab === 'clients') await excel.exportClients(clientsData);
+      else if (activeTab === 'therapists') await excel.exportTherapists(therapistsData);
+      else await excel.exportTrends(trendsData, revenueData);
       alert('Report exported to Excel successfully');
     } catch (err) {
       console.error('Excel export error:', err);
-      alert('Excel export requires xlsx library. Install with: npm install xlsx');
+      alert('The Excel file could not be created. Please try again.');
     }
   }
 
@@ -137,13 +112,15 @@ export default function OrgReportsManagement() {
       <div className="flex gap-2">
         <button
           onClick={exportToPDF}
-          className="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition flex items-center gap-2"
+          disabled={loading}
+          className="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition flex items-center gap-2 disabled:opacity-50"
         >
           Export PDF
         </button>
         <button
           onClick={exportToExcel}
-          className="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition flex items-center gap-2"
+          disabled={loading}
+          className="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition flex items-center gap-2 disabled:opacity-50"
         >
           Export Excel
         </button>
@@ -185,8 +162,8 @@ export default function OrgReportsManagement() {
             <div className="bg-white rounded-lg border border-slate-200 p-6">
               <h3 className="text-lg font-bold text-slate-900 mb-4">Appointment Statistics</h3>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <StatBox label="Completion Rate" value={`${reportData.appointment_statistics.completion_rate}%`} />
-                <StatBox label="Cancellation Rate" value={`${reportData.appointment_statistics.cancellation_rate}%`} />
+                <StatBox label="Completion Rate" value={formatPercent(reportData.appointment_statistics.completion_rate)} />
+                <StatBox label="Cancellation Rate" value={formatPercent(reportData.appointment_statistics.cancellation_rate)} />
                 <StatBox label="Avg Booking Advance (Days)" value={Math.round(reportData.appointment_statistics.avg_booking_advance_days || 0)} />
               </div>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mt-4">
@@ -207,7 +184,7 @@ export default function OrgReportsManagement() {
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mt-4">
                 <StatBox label="Total Registrations" value={reportData.workshop_attendance.total_registrations} />
                 <StatBox label="Total Capacity" value={reportData.workshop_attendance.total_capacity} />
-                <StatBox label="Attendance Rate" value={`${reportData.workshop_attendance.attendance_rate}%`} />
+                <StatBox label="Attendance Rate" value={formatPercent(reportData.workshop_attendance.attendance_rate)} />
               </div>
             </div>
 
@@ -237,7 +214,7 @@ export default function OrgReportsManagement() {
                           <td className="px-4 py-2">{t.completed}</td>
                           <td className="px-4 py-2">{t.upcoming}</td>
                           <td className="px-4 py-2">{t.unique_clients}</td>
-                          <td className="px-4 py-2">{parseFloat(t.avg_duration).toFixed(2)}h</td>
+                          <td className="px-4 py-2">{formatHours(t.avg_duration, 'h')}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -307,8 +284,8 @@ export default function OrgReportsManagement() {
                         <td className="px-4 py-2">{c.total_sessions}</td>
                         <td className="px-4 py-2">{c.completed_sessions}</td>
                         <td className="px-4 py-2 text-xs">{c.therapists}</td>
-                        <td className="px-4 py-2 text-xs">{new Date(c.first_session).toLocaleDateString()}</td>
-                        <td className="px-4 py-2 text-xs">{new Date(c.last_session).toLocaleDateString()}</td>
+                        <td className="px-4 py-2 text-xs">{formatDay(c.first_session)}</td>
+                        <td className="px-4 py-2 text-xs">{formatDay(c.last_session)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -322,6 +299,9 @@ export default function OrgReportsManagement() {
         {activeTab === 'therapists' && !loading && (
           <div className="space-y-4">
             <h2 className="text-2xl font-bold text-slate-900">Therapist Performance Report</h2>
+            <p className="text-sm text-slate-600">
+              Repeat % is the share of clients with a completed session who completed two or more with the same therapist.
+            </p>
             {therapistsData.length === 0 ? (
               <p className="text-slate-600">No therapist data</p>
             ) : (
@@ -344,10 +324,10 @@ export default function OrgReportsManagement() {
                         <td className="px-4 py-2 font-medium">{t.name}</td>
                         <td className="px-4 py-2">{t.total_appointments}</td>
                         <td className="px-4 py-2">{t.completed}</td>
-                        <td className="px-4 py-2">{t.completion_rate}%</td>
+                        <td className="px-4 py-2">{formatPercent(t.completion_rate)}</td>
                         <td className="px-4 py-2">{t.unique_clients}</td>
-                        <td className="px-4 py-2">{parseFloat(t.avg_session_hours).toFixed(2)}</td>
-                        <td className="px-4 py-2">{t.repeat_client_rate}%</td>
+                        <td className="px-4 py-2">{formatHours(t.avg_session_hours)}</td>
+                        <td className="px-4 py-2">{formatPercent(t.repeat_client_rate)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -367,8 +347,8 @@ export default function OrgReportsManagement() {
                 <h3 className="text-lg font-bold text-slate-900 mb-4">Revenue & Utilization</h3>
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   <StatBox label="Paid Events" value={revenueData.total_paid_events} />
-                  <StatBox label="Event Registrations" value={revenueData.total_event_participants} />
-                  <StatBox label="Capacity Utilization" value={`${revenueData.capacity_utilization}%`} />
+                  <StatBox label="Event Registrations" value={revenueData.total_event_registrations} />
+                  <StatBox label="Capacity Utilization" value={formatPercent(revenueData.capacity_utilization)} />
                 </div>
               </div>
             )}
@@ -393,7 +373,7 @@ export default function OrgReportsManagement() {
                       {trendsData.map((t, idx) => (
                         <tr key={idx} className="hover:bg-slate-50">
                           <td className="px-4 py-2 font-medium">
-                            {new Date(t.month).toLocaleDateString('en-US', { year: 'numeric', month: 'short' })}
+                            {formatMonth(t.month)}
                           </td>
                           <td className="px-4 py-2">{t.total_appointments}</td>
                           <td className="px-4 py-2">{t.completed_appointments}</td>
@@ -420,7 +400,7 @@ export default function OrgReportsManagement() {
 
 function StatBox({ label, value }) {
   return (
-    <div className="bg-slate-50 p-4 rounded-lg border border-slate-200">
+    <div data-keep-together className="bg-slate-50 p-4 rounded-lg border border-slate-200">
       <p className="text-sm text-slate-600 mb-1">{label}</p>
       <p className="text-3xl font-bold text-slate-900">{value}</p>
     </div>

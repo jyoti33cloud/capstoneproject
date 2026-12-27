@@ -69,7 +69,7 @@ export function AuthProvider({ children }) {
       setAuthError('');
       return { ok: true, needsRoleSelection: Boolean(profile.needsRoleSelection) };
     } catch (error) {
-      return { ok: false, error: error.message || 'Login failed' };
+      return { ok: false, error: error.response?.data?.error || error.message || 'Login failed' };
     } finally {
       setLoading(false);
     }
@@ -118,7 +118,7 @@ export function AuthProvider({ children }) {
       }
       return { ok: true, confirmationRequired: true, needsRoleSelection: true };
     } catch (error) {
-      return { ok: false, error: error.message || 'Registration failed' };
+      return { ok: false, error: error.response?.data?.error || error.message || 'Registration failed' };
     } finally {
       setLoading(false);
     }
