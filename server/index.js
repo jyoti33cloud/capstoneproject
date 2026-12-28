@@ -1,9 +1,14 @@
 require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
-const path = require('path');
+const { PICTURE_DIR, onlyPictures } = require('./lib/profilePictures');
 
 const app = express();
+
+// Earlier versions put people's email addresses into generated avatar links. They are
+// never sent out, wherever they are still stored.
+app.set('json replacer', (key, value) =>
+  (/avatar/.test(key) && typeof value === 'string' && value.startsWith('https://i.pravatar.cc/') ? null : value));
 
 // Enhanced CORS configuration - Production Ready
 const getAllowedOrigins = () => {
@@ -72,7 +77,7 @@ app.use((req, res, next) => {
 });
 
 app.use(express.json());
-app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+app.use('/uploads', onlyPictures, express.static(PICTURE_DIR));
 
 // Health check
 app.get('/api/health', (_req, res) => {
@@ -102,6 +107,7 @@ app.use('/api/admin/organization-verification', require('./routes/admin_organiza
 
 // Organizations Routes
 app.use('/api/organizations', require('./routes/organizations'));
+app.use('/api/invitations', require('./routes/invitations'));
 app.use('/api/org-dashboard', require('./routes/organization_dashboard'));
 app.use('/api/org-appointments', require('./routes/org_appointments'));
 app.use('/api/org-events', require('./routes/org_events'));
@@ -127,18 +133,27 @@ app.use((req, res) => {
 });
 
 // Error handler
-app.use((err, _req, res, _next) => {
+app.use((err, _req, res, next) => {
   console.error('Express error:', err.message);
+  if (res.headersSent) return next(err);
   res.status(500).json({
     error: 'Server error',
     message: process.env.NODE_ENV === 'development' ? err.message : undefined
   });
 });
 
-const PORT = process.env.PORT || 3001;
-app.listen(PORT, () => {
-  console.log(`✔ Asha API running on port ${PORT}`);
-  console.log(`✔ Environment: ${process.env.NODE_ENV || 'development'}`);
-  console.log(`✔ CLIENT_ORIGIN: ${process.env.CLIENT_ORIGIN || 'not set (using default localhost)'}`);
-  console.log(`✔ Database: ${process.env.DATABASE_URL ? 'configured' : 'not configured'}`);
-});
+// Tests load the app without starting it.
+if (require.main === module) {
+  const PORT = process.env.PORT || 3001;
+  require('./lib/documentStorage').startDocumentCleanup();
+  require('./lib/booking').startRequestExpiry();
+
+  app.listen(PORT, () => {
+    console.log(`✔ Asha API running on port ${PORT}`);
+    console.log(`✔ Environment: ${process.env.NODE_ENV || 'development'}`);
+    console.log(`✔ CLIENT_ORIGIN: ${process.env.CLIENT_ORIGIN || 'not set (using default localhost)'}`);
+    console.log(`✔ Database: ${process.env.DATABASE_URL ? 'configured' : 'not configured'}`);
+  });
+}
+
+module.exports = app;

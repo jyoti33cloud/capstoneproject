@@ -232,7 +232,7 @@ export default function OrganizationVerificationManagement() {
       setSelectedOrganization(null);
       fetchOrganizations();
     } catch (err) {
-      alert(' Failed to remove organization');
+      alert(' ' + (err.response?.data?.error || 'Failed to remove organization'));
     }
   }
 

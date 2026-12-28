@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Heart, MessageCircle, CornerUpLeft, PlusCircle, X } from 'lucide-react';
+import { CircleUserRound, Heart, MessageCircle, CornerUpLeft, PlusCircle, X } from 'lucide-react';
 import Layout from '../components/Layout';
 import { useLang } from '../context/LangContext';
 import api from '../api';
+import { avatarSrc } from '../utils/avatar';
 
 export default function Community() {
   const { t, lang } = useLang();
@@ -81,11 +82,9 @@ export default function Community() {
         {posts.map((p) => (
           <article key={p.id} className="bg-white rounded-2xl p-5 shadow-card">
             <header className="flex items-center gap-3 mb-3">
-              <img
-                src={p.author_avatar || `https://i.pravatar.cc/150?u=${p.user_id}`}
-                alt=""
-                className="w-10 h-10 rounded-full object-cover"
-              />
+              {p.author_avatar
+                ? <img src={avatarSrc(p.author_avatar)} alt="" className="w-10 h-10 rounded-full object-cover" />
+                : <CircleUserRound size={40} strokeWidth={1.2} className="text-slate-400" />}
               <div>
                 <p className="font-semibold text-slate-900">{p.author_name}</p>
                 <p className="text-xs text-slate-500">

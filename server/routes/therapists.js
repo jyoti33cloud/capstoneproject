@@ -1,15 +1,89 @@
-const router = require('express').Router();
+const router = require('../lib/router')();
 const pool = require('../db');
 const { authRequired } = require('../middleware/auth');
+const booking = require('../lib/booking');
+const { limitMessages } = require('../lib/rateLimits');
+const { NOTICE, NOT_A_CONTACT, mayIdentify, sendMessage, shareAppointment } = require('../lib/contacts');
+const { IS_REVIEWED } = require('../lib/qualifications');
+
+function requireTherapist(req, res, next) {
+  if (req.user.role === 'therapist') return next();
+  return res.status(403).json({ error: 'Therapist access required' });
+}
+
+const OWN_PROFILE = `user_id, bio, years_experience, consultation_fee, languages,
+  specializations, is_verified, verification_status, created_at, updated_at`;
+
+// What anyone who is logged in may see of a therapist: no email address and nothing
+// written by administrators.
+const LISTED = `SELECT u.id, u.name, u.avatar_url, tp.bio, tp.years_experience, tp.consultation_fee,
+  tp.languages, tp.specializations, o.name AS organization_name, COALESCE(o.city, o.location) AS organization_city
+  FROM users u JOIN therapist_profiles tp ON tp.user_id = u.id LEFT JOIN organizations o ON o.id = u.organization_id
+  WHERE ${booking.BOOKABLE}`;
+
+const pageNumber = (value, fallback, most) => (/^\d{1,6}$/.test(value) ? Math.min(Number(value), most) : fallback);
+
+// GET /api/therapists/directory - Therapists who can be booked
+router.get('/directory', authRequired, booking.respond('Failed to fetch therapists', async (req) => {
+  const search = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+  const { rows } = await pool.query(
+    `${LISTED} AND ($1 = '' OR POSITION($1 IN LOWER(CONCAT_WS(' ', u.name, tp.specializations, tp.languages, o.name))) > 0)
+     ORDER BY u.name, u.id LIMIT $2 OFFSET $3`,
+    [search, pageNumber(req.query.limit, 50, 100), pageNumber(req.query.offset, 0, 999999)]
+  );
+  return { therapists: rows };
+}));
+
+// GET /api/therapists/directory/:id - One of them, with qualifications, services and weekly hours
+router.get('/directory/:id', authRequired, booking.respond('Failed to fetch therapist', async (req) => {
+  const { id } = req.params;
+  const { rows } = await pool.query(`${LISTED} AND u.id = $1`, [id]);
+  if (!rows.length) throw new booking.BookingError(404, 'Therapist not found');
+  const [qualifications, services, availability] = await Promise.all([
+    pool.query(
+      `SELECT qualification_type, title, issuing_organization, TO_CHAR(issue_date, 'YYYY') AS year
+       FROM therapist_qualifications q JOIN therapist_profiles tp USING (user_id)
+       WHERE user_id = $1 AND ${IS_REVIEWED} AND (expiry_date IS NULL OR expiry_date >= CURRENT_DATE)
+       ORDER BY issue_date DESC NULLS LAST, q.id`, [id]),
+    pool.query(
+      `SELECT s.service_name, s.description, s.price_range
+       FROM organization_services s JOIN users u ON u.organization_id = s.organization_id
+       WHERE u.id = $1 AND s.is_active ORDER BY s.service_name`, [id]),
+    // Monday is day 0.
+    pool.query(
+      `SELECT day_of_week, TO_CHAR(start_time, 'HH24:MI') AS start_time, TO_CHAR(end_time, 'HH24:MI') AS end_time
+       FROM therapist_availability WHERE user_id = $1 AND is_available AND end_time > start_time ORDER BY day_of_week`, [id])
+  ]);
+  return {
+    therapist: { ...rows[0], qualifications: qualifications.rows, services: services.rows, availability: availability.rows }
+  };
+}));
+
+// GET /api/therapists/directory/:id/slots?from=YYYY-MM-DD&days=14 - Times that can be requested
+router.get('/directory/:id/slots', authRequired, booking.respond('Failed to fetch available times', async (req) => {
+  const therapistId = Number(req.params.id);
+  const from = req.query.from ? booking.parseDate(req.query.from) : null;
+  const days = Math.max(1, pageNumber(req.query.days, 14, 31));
+  if (!(await booking.isBookable(pool, therapistId))) throw new booking.BookingError(404, 'Therapist not found');
+
+  const byDate = new Map();
+  for (const { date, ...slot } of await booking.openSlots(pool, { therapistId, parentId: req.user.id, from, days })) {
+    byDate.set(date, [...(byDate.get(date) || []), slot]);
+  }
+  return { days: [...byDate].map(([date, slots]) => ({ date, slots })) };
+}));
 
 // GET /api/therapists/:id/profile
+// Public (no login), and only for therapists who can be booked: list columns explicitly so private admin fields are never returned.
 router.get('/:id/profile', async (req, res) => {
   try {
     const { rows } = await pool.query(
-      `SELECT tp.*, u.name, u.email, u.avatar_url
+      `SELECT tp.user_id, tp.bio, tp.years_experience, tp.consultation_fee,
+              tp.languages, tp.specializations, tp.is_verified,
+              u.name, u.avatar_url
        FROM therapist_profiles tp
        JOIN users u ON tp.user_id = u.id
-       WHERE tp.user_id = $1`,
+       WHERE tp.user_id = $1 AND ${booking.BOOKABLE}`,
       [req.params.id]
     );
     if (!rows.length) return res.status(404).json({ error: 'Profile not found' });
@@ -20,36 +94,75 @@ router.get('/:id/profile', async (req, res) => {
   }
 });
 
+// GET /api/therapists/profile - One's own, to edit it
+router.get('/profile', authRequired, requireTherapist, async (req, res) => {
+  const { rows } = await pool.query(`SELECT ${OWN_PROFILE} FROM therapist_profiles WHERE user_id = $1`, [req.user.id]);
+  res.json({ profile: rows[0] || null });
+});
+
 // POST /api/therapists/profile
-router.post('/profile', authRequired, async (req, res) => {
-  const { bio, years_experience, consultation_fee, languages, specializations } = req.body;
+// Specializations and experience are part of what was verified. Changing them after
+// approval sends the profile back for review, once the therapist has agreed to that.
+router.post('/profile', authRequired, requireTherapist, async (req, res) => {
+  const { bio, consultation_fee, languages, confirm_review: confirmReview } = req.body;
+  const specializations = req.body.specializations || null;
+  const years = Number(req.body.years_experience) || 0;
+  const client = await pool.connect();
   try {
-    const { rows } = await pool.query(
+    await client.query('BEGIN');
+    const { rows: [before] } = await client.query(
+      'SELECT specializations, years_experience, is_verified FROM therapist_profiles WHERE user_id = $1 FOR UPDATE', [req.user.id]);
+    const needsReview = Boolean(before?.is_verified)
+      && ((before.specializations || null) !== specializations || before.years_experience !== years);
+    if (needsReview && confirmReview !== true) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({
+        code: 'REVIEW_REQUIRED',
+        error: 'Your specializations and experience were verified. If you change them, an administrator has to verify you again, and parents cannot book you until then.'
+      });
+    }
+    const { rows } = await client.query(
       `INSERT INTO therapist_profiles (user_id, bio, years_experience, consultation_fee, languages, specializations)
-       VALUES ($1, $2, $3, $4, $5, $6)
+       VALUES ($1, $2, $3, $4, COALESCE($5, 'English'), $6)
        ON CONFLICT (user_id) DO UPDATE SET
        bio = EXCLUDED.bio, years_experience = EXCLUDED.years_experience,
        consultation_fee = EXCLUDED.consultation_fee, languages = EXCLUDED.languages,
-       specializations = EXCLUDED.specializations, updated_at = NOW()
-       RETURNING *`,
-      [req.user.id, bio, years_experience, consultation_fee, languages, specializations]
+       specializations = EXCLUDED.specializations, updated_at = NOW(),
+       is_verified = therapist_profiles.is_verified AND NOT $7,
+       verification_status = CASE WHEN $7 THEN 'pending' ELSE therapist_profiles.verification_status END
+       RETURNING ${OWN_PROFILE}`,
+      [req.user.id, bio, years, consultation_fee || 0, languages, specializations, needsReview]
     );
+    if (needsReview) {
+      await client.query(
+        `INSERT INTO audit_logs (admin_id, action, entity_type, entity_id, changes) VALUES ($1, 'CHANGE_VERIFIED_PROFILE', 'therapists', $1, $2)`,
+        [req.user.id, JSON.stringify({
+          from: { specializations: before.specializations, years_experience: before.years_experience },
+          to: { specializations, years_experience: years }
+        })]
+      );
+    }
+    await client.query('COMMIT');
     res.json({ profile: rows[0] });
   } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
     console.error(err);
     res.status(500).json({ error: 'Failed to save profile' });
+  } finally {
+    client.release();
   }
 });
 
 // POST /api/therapists/qualifications
-router.post('/qualifications', authRequired, async (req, res) => {
+router.post('/qualifications', authRequired, requireTherapist, async (req, res) => {
   const { qualification_type, title, issuing_organization, issue_date, expiry_date, credential_url } = req.body;
+  if (!title) return res.status(400).json({ error: 'A title is required' });
   try {
     const { rows } = await pool.query(
       `INSERT INTO therapist_qualifications (user_id, qualification_type, title, issuing_organization, issue_date, expiry_date, credential_url)
        VALUES ($1, $2, $3, $4, $5, $6, $7)
        RETURNING *`,
-      [req.user.id, qualification_type, title, issuing_organization, issue_date, expiry_date, credential_url]
+      [req.user.id, qualification_type, title, issuing_organization, issue_date || null, expiry_date || null, credential_url]
     );
     res.status(201).json({ qualification: rows[0] });
   } catch (err) {
@@ -58,11 +171,13 @@ router.post('/qualifications', authRequired, async (req, res) => {
   }
 });
 
-// GET /api/therapists/qualifications
+// GET /api/therapists/qualifications - One's own. Reviewed: parents can see it.
 router.get('/qualifications', authRequired, async (req, res) => {
   try {
     const { rows } = await pool.query(
-      `SELECT * FROM therapist_qualifications WHERE user_id = $1 ORDER BY created_at DESC`,
+      `SELECT q.*, COALESCE(tp.is_verified AND ${IS_REVIEWED}, FALSE) AS reviewed
+       FROM therapist_qualifications q LEFT JOIN therapist_profiles tp USING (user_id)
+       WHERE q.user_id = $1 ORDER BY q.created_at DESC`,
       [req.user.id]
     );
     res.json({ qualifications: rows });
@@ -73,13 +188,20 @@ router.get('/qualifications', authRequired, async (req, res) => {
 });
 
 // DELETE /api/therapists/qualifications/:id
+// Kept, like documents, if it was part of an approval.
 router.delete('/qualifications/:id', authRequired, async (req, res) => {
   try {
-    const { rows } = await pool.query(
-      `DELETE FROM therapist_qualifications WHERE id = $1 AND user_id = $2 RETURNING id`,
+    const { rows: [found] } = await pool.query(
+      `SELECT COALESCE((tp.is_verified OR tp.verified_at IS NOT NULL) AND ${IS_REVIEWED}, FALSE) AS locked
+       FROM therapist_qualifications q LEFT JOIN therapist_profiles tp USING (user_id)
+       WHERE q.id = $1 AND q.user_id = $2`,
       [req.params.id, req.user.id]
     );
-    if (!rows.length) return res.status(404).json({ error: 'Qualification not found' });
+    if (!found) return res.status(404).json({ error: 'Qualification not found' });
+    if (found.locked) {
+      return res.status(409).json({ error: 'This qualification was part of your verification. Contact an Asha administrator to remove it.' });
+    }
+    await pool.query('DELETE FROM therapist_qualifications WHERE id = $1 AND user_id = $2', [req.params.id, req.user.id]);
     res.json({ message: 'Qualification deleted' });
   } catch (err) {
     console.error(err);
@@ -91,8 +213,13 @@ router.delete('/qualifications/:id', authRequired, async (req, res) => {
 router.post('/availability', authRequired, async (req, res) => {
   const { day_of_week, start_time, end_time } = req.body;
 
-  if (day_of_week === undefined || day_of_week === null || !start_time) {
-    return res.status(400).json({ error: 'Day of week and start time required' });
+  // Parents can book these hours, so they have to be complete.
+  try {
+    if (![0, 1, 2, 3, 4, 5, 6].includes(day_of_week) || booking.parseTime(end_time) <= booking.parseTime(start_time)) {
+      return res.status(400).json({ error: 'A day of the week, a start time and a later end time are required' });
+    }
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
   }
 
   try {
@@ -126,7 +253,7 @@ router.post('/availability', authRequired, async (req, res) => {
     res.json({ availability: rows[0], message: exists.rowCount > 0 ? 'Availability updated' : 'Availability added' });
   } catch (err) {
     console.error('Availability error:', err);
-    res.status(500).json({ error: 'Failed to set availability', details: err.message });
+    res.status(500).json({ error: 'Failed to set availability' });
   }
 });
 
@@ -142,6 +269,15 @@ router.get('/availability', authRequired, async (req, res) => {
     console.error(err);
     res.status(500).json({ error: 'Failed to fetch availability' });
   }
+});
+
+// DELETE /api/therapists/availability/:id
+router.delete('/availability/:id', authRequired, async (req, res) => {
+  const { rowCount } = await pool.query(
+    'DELETE FROM therapist_availability WHERE id = $1 AND user_id = $2', [req.params.id, req.user.id]
+  );
+  if (!rowCount) return res.status(404).json({ error: 'Availability not found' });
+  res.json({ message: 'Availability removed' });
 });
 
 // POST /api/therapists/block-dates
@@ -189,22 +325,21 @@ router.get('/dashboard', authRequired, async (req, res) => {
 // MESSAGING FEATURES
 
 // CREATE - Send message to parents
-router.post('/messages/send', authRequired, async (req, res) => {
+router.post('/messages/send', authRequired, requireTherapist, limitMessages, async (req, res) => {
   const { parent_id, message_type, subject, content } = req.body;
 
   if (!parent_id || !message_type || !content) {
     return res.status(400).json({ error: 'Parent ID, message type, and content required' });
   }
+  if (message_type === NOTICE) return res.status(400).json({ error: 'Invalid message type' });
 
   try {
-    const { rows } = await pool.query(
-      `INSERT INTO messages (sender_id, receiver_id, message_type, subject, content, created_at)
-       VALUES ($1, $2, $3, $4, $5, NOW())
-       RETURNING *`,
-      [req.user.id, parent_id, message_type, subject || null, content]
-    );
+    const message = await sendMessage({
+      senderId: req.user.id, receiverId: parent_id, type: message_type, subject: subject || null, content
+    });
+    if (!message) return res.status(403).json({ error: NOT_A_CONTACT });
 
-    res.status(201).json({ message: rows[0], messageCreated: true });
+    res.status(201).json({ message, messageCreated: true });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Failed to send message' });
@@ -212,7 +347,7 @@ router.post('/messages/send', authRequired, async (req, res) => {
 });
 
 // CREATE - Send follow-up advice
-router.post('/messages/follow-up', authRequired, async (req, res) => {
+router.post('/messages/follow-up', authRequired, requireTherapist, limitMessages, async (req, res) => {
   const { parent_id, advice_subject, advice_content } = req.body;
 
   if (!parent_id || !advice_subject || !advice_content) {
@@ -220,32 +355,32 @@ router.post('/messages/follow-up', authRequired, async (req, res) => {
   }
 
   try {
-    const { rows } = await pool.query(
-      `INSERT INTO messages (sender_id, receiver_id, message_type, subject, content, created_at)
-       VALUES ($1, $2, $3, $4, $5, NOW())
-       RETURNING *`,
-      [req.user.id, parent_id, 'follow_up_advice', advice_subject, advice_content]
-    );
+    const message = await sendMessage({
+      senderId: req.user.id, receiverId: parent_id, type: 'follow_up_advice', subject: advice_subject, content: advice_content
+    });
+    if (!message) return res.status(403).json({ error: NOT_A_CONTACT });
 
-    res.status(201).json({ message: rows[0], adviceSent: true });
+    res.status(201).json({ message, adviceSent: true });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Failed to send follow-up advice' });
   }
 });
 
-// READ - View conversations
-router.get('/messages/conversations', authRequired, async (req, res) => {
+// READ - View conversations with parents who share an appointment or have written.
+// The email is included only for those who share an appointment.
+router.get('/messages/conversations', authRequired, requireTherapist, async (req, res) => {
   try {
     const { rows } = await pool.query(
       `SELECT DISTINCT
-         u.id, u.name, u.email, u.avatar_url,
+         u.id, u.name, u.avatar_url,
+         CASE WHEN ${shareAppointment('$1::int', 'u.id')} THEN u.email END as email,
          (SELECT COUNT(*) FROM messages WHERE (sender_id = $1 AND receiver_id = u.id) OR (sender_id = u.id AND receiver_id = $1)) as message_count,
          (SELECT created_at FROM messages WHERE (sender_id = $1 AND receiver_id = u.id) OR (sender_id = u.id AND receiver_id = $1) ORDER BY created_at DESC LIMIT 1) as last_message_at,
          (SELECT is_read FROM messages WHERE sender_id = u.id AND receiver_id = $1 ORDER BY created_at DESC LIMIT 1) as unread
        FROM users u
        JOIN messages m ON (m.sender_id = u.id AND m.receiver_id = $1) OR (m.sender_id = $1 AND m.receiver_id = u.id)
-       WHERE u.role = 'parent'
+       WHERE u.role = 'parent' AND ${mayIdentify('$1::int', 'u.id')}
        ORDER BY last_message_at DESC`,
       [req.user.id]
     );
@@ -265,8 +400,8 @@ router.get('/messages/:parent_id', authRequired, async (req, res) => {
               u_sender.name as sender_name, u_sender.avatar_url as sender_avatar,
               u_receiver.name as receiver_name, u_receiver.avatar_url as receiver_avatar
        FROM messages m
-       JOIN users u_sender ON m.sender_id = u_sender.id
-       JOIN users u_receiver ON m.receiver_id = u_receiver.id
+       LEFT JOIN users u_sender ON m.sender_id = u_sender.id AND ${mayIdentify('$1::int', 'u_sender.id')}
+       LEFT JOIN users u_receiver ON m.receiver_id = u_receiver.id AND ${mayIdentify('$1::int', 'u_receiver.id')}
        WHERE (m.sender_id = $1 AND m.receiver_id = $2) OR (m.sender_id = $2 AND m.receiver_id = $1)
        ORDER BY m.created_at DESC
        LIMIT 100`,
@@ -294,7 +429,7 @@ router.put('/messages/:id/edit', authRequired, async (req, res) => {
   try {
     const { rows } = await pool.query(
       `UPDATE messages SET subject = $1, content = $2, updated_at = NOW()
-       WHERE id = $3 AND sender_id = $4
+       WHERE id = $3 AND sender_id = $4 AND message_type <> '${NOTICE}' AND ${shareAppointment('$4::int', 'messages.receiver_id')}
        RETURNING *`,
       [subject, content, req.params.id, req.user.id]
     );
@@ -310,20 +445,17 @@ router.put('/messages/:id/edit', authRequired, async (req, res) => {
   }
 });
 
-// DELETE - Delete conversation
+// DELETE - Delete one's own messages of a conversation. What the other person wrote, and
+// the notices about appointments, are theirs as well and stay.
 router.delete('/messages/conversation/:parent_id', authRequired, async (req, res) => {
-  if (!window?.confirm('Are you sure you want to delete this entire conversation?')) {
-    return res.status(400).json({ error: 'Operation cancelled' });
-  }
-
   try {
     await pool.query(
       `DELETE FROM messages
-       WHERE (sender_id = $1 AND receiver_id = $2) OR (sender_id = $2 AND receiver_id = $1)`,
+       WHERE sender_id = $1 AND receiver_id = $2 AND message_type <> '${NOTICE}'`,
       [req.user.id, req.params.parent_id]
     );
 
-    res.json({ message: 'Conversation deleted', deleted: true });
+    res.json({ message: 'Your messages were deleted', deleted: true });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Failed to delete conversation' });
@@ -334,7 +466,7 @@ router.delete('/messages/conversation/:parent_id', authRequired, async (req, res
 router.delete('/messages/:id', authRequired, async (req, res) => {
   try {
     const { rows } = await pool.query(
-      `DELETE FROM messages WHERE id = $1 AND sender_id = $2 RETURNING id`,
+      `DELETE FROM messages WHERE id = $1 AND sender_id = $2 AND message_type <> '${NOTICE}' RETURNING id`,
       [req.params.id, req.user.id]
     );
 

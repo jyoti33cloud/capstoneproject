@@ -1,6 +1,13 @@
-const router = require('express').Router();
+const router = require('../lib/router')();
 const pool = require('../db');
 const { authRequired } = require('../middleware/auth');
+const { requireOrganizationMember, requireOwnOrganization } = require('../middleware/organizationAccess');
+const { limitInvitations } = require('../lib/rateLimits');
+const { inviteToOrganization } = require('../lib/organizationInvitations');
+
+// Leaves out registration papers and the reviewers' private notes.
+const PUBLIC_DETAILS = `organization_id, address_line_1, address_line_2, city, state, postal_code,
+  phone_1, phone_2, email, website, about_us, specializations, is_verified`;
 
 // POST /api/organizations/create
 // Create a new organization (therapy center, etc.)
@@ -16,8 +23,24 @@ router.post('/create', authRequired, async (req, res) => {
     return res.status(400).json({ error: 'Invalid organization type' });
   }
 
+  const client = await pool.connect();
   try {
-    const { rows } = await pool.query(
+    await client.query('BEGIN');
+    // Only for someone who has not chosen a role, or an organization admin who
+    // has no organization yet. Anyone else would lose their current role.
+    const { rows: users } = await client.query(
+      `SELECT 1 FROM users
+       WHERE id = $1 AND role <> 'admin'
+         AND (role_selected = FALSE OR (role = 'organization_admin' AND organization_id IS NULL))
+       FOR UPDATE`,
+      [req.user.id]
+    );
+    if (!users.length) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({ error: 'Your account cannot create an organization. Contact an Asha administrator.' });
+    }
+
+    const { rows } = await client.query(
       `INSERT INTO organizations (name, type, location, phone, email, description, avatar_url)
        VALUES ($1, $2, $3, $4, $5, $6, $7)
        RETURNING id, name, type, location, phone, email, description, avatar_url, created_at`,
@@ -28,25 +51,29 @@ router.post('/create', authRequired, async (req, res) => {
         phone || null,
         email || null,
         description || null,
-        `https://i.pravatar.cc/150?u=${encodeURIComponent(name)}`
+        null
       ]
     );
 
     const organization = rows[0];
 
     // Set the creator as organization_admin
-    await pool.query(
+    await client.query(
       `UPDATE users SET role = $1, organization_id = $2, role_selected = TRUE WHERE id = $3`,
       ['organization_admin', organization.id, req.user.id]
     );
+    await client.query('COMMIT');
 
     res.status(201).json({
       organization,
       message: 'Organization created successfully'
     });
   } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
     console.error('Organization creation error:', err);
     res.status(500).json({ error: 'Failed to create organization' });
+  } finally {
+    client.release();
   }
 });
 
@@ -71,8 +98,8 @@ router.get('/:id', async (req, res) => {
 });
 
 // GET /api/organizations/:id/members
-// Get organization members (therapists)
-router.get('/:id/members', async (req, res) => {
+// Get organization members (therapists), for people in the organization
+router.get('/:id/members', authRequired, requireOrganizationMember, async (req, res) => {
   try {
     const { rows } = await pool.query(
       `SELECT u.id, u.name, u.email, u.avatar_url, om.position, om.joined_at
@@ -91,51 +118,15 @@ router.get('/:id/members', async (req, res) => {
 });
 
 // POST /api/organizations/:id/invite-therapist
-// Invite a therapist to join organization
-router.post('/:id/invite-therapist', authRequired, async (req, res) => {
-  const { therapistId, position } = req.body;
-
-  if (!therapistId) {
-    return res.status(400).json({ error: 'Therapist ID is required' });
-  }
-
-  try {
-    // Verify the requester is organization admin
-    const { rows: admin } = await pool.query(
-      'SELECT id FROM users WHERE id = $1 AND role = $2 AND organization_id = $3',
-      [req.user.id, 'organization_admin', req.params.id]
-    );
-
-    if (!admin.length) {
-      return res.status(403).json({ error: 'Only organization admins can invite therapists' });
-    }
-
-    // Add therapist to organization
-    const { rows } = await pool.query(
-      `INSERT INTO organization_members (organization_id, user_id, position)
-       VALUES ($1, $2, $3)
-       RETURNING id, organization_id, user_id, position, joined_at`,
-      [req.params.id, therapistId, position || 'Therapist']
-    );
-
-    // Update user role if not already therapist/organization_admin
-    await pool.query(
-      `UPDATE users SET role = $1, organization_id = $2, role_selected = TRUE
-       WHERE id = $3 AND role = $4`,
-      ['therapist', req.params.id, therapistId, 'parent']
-    );
-
-    res.status(201).json({
-      member: rows[0],
-      message: 'Therapist added to organization'
-    });
-  } catch (err) {
-    if (err.code === '23505') { // Unique constraint violation
-      return res.status(409).json({ error: 'Therapist already in this organization' });
-    }
-    console.error('Invite therapist error:', err);
-    res.status(500).json({ error: 'Failed to invite therapist' });
-  }
+// Invite a therapist, by email, to join the organization
+router.post('/:id/invite-therapist', authRequired, requireOwnOrganization, limitInvitations, async (req, res) => {
+  const { status, body } = await inviteToOrganization({
+    organizationId: req.user.organization_id,
+    email: req.body.email,
+    position: req.body.position || 'Therapist',
+    invitedBy: req.user.id
+  });
+  res.status(status).json(body);
 });
 
 // PUT /api/organizations/:id
@@ -221,7 +212,7 @@ router.get('/:id/services', async (req, res) => {
 });
 
 // POST /api/organizations/:id/details
-router.post('/:id/details', authRequired, async (req, res) => {
+router.post('/:id/details', authRequired, requireOwnOrganization, async (req, res) => {
   const { address_line_1, city, state, postal_code, phone_1, phone_2, registration_number, about_us } = req.body;
 
   try {
@@ -232,7 +223,7 @@ router.post('/:id/details', authRequired, async (req, res) => {
        address_line_1 = EXCLUDED.address_line_1, city = EXCLUDED.city, state = EXCLUDED.state,
        postal_code = EXCLUDED.postal_code, phone_1 = EXCLUDED.phone_1, phone_2 = EXCLUDED.phone_2,
        registration_number = EXCLUDED.registration_number, about_us = EXCLUDED.about_us, updated_at = NOW()
-       RETURNING *`,
+       RETURNING ${PUBLIC_DETAILS}, registration_number, verification_status`,
       [req.params.id, address_line_1, city, state, postal_code, phone_1, phone_2, registration_number, about_us]
     );
 
@@ -247,7 +238,7 @@ router.post('/:id/details', authRequired, async (req, res) => {
 router.get('/:id/details', async (req, res) => {
   try {
     const { rows } = await pool.query(
-      'SELECT * FROM organization_details WHERE organization_id = $1',
+      `SELECT ${PUBLIC_DETAILS} FROM organization_details WHERE organization_id = $1`,
       [req.params.id]
     );
     res.json({ details: rows[0] || {} });
@@ -258,14 +249,14 @@ router.get('/:id/details', async (req, res) => {
 });
 
 // GET /api/organizations/:id/appointments - View all appointments in organization
-router.get('/:id/appointments', authRequired, async (req, res) => {
+router.get('/:id/appointments', authRequired, requireOwnOrganization, async (req, res) => {
   try {
     const { rows } = await pool.query(
       `SELECT aps.*, u_therapist.name as therapist_name, u_parent.name as parent_name
        FROM appointment_slots aps
        JOIN users u_therapist ON aps.therapist_id = u_therapist.id
        JOIN users u_parent ON aps.parent_id = u_parent.id
-       WHERE u_therapist.organization_id = $1
+       WHERE aps.organization_id = $1
        ORDER BY aps.appointment_date DESC`,
       [req.params.id]
     );
@@ -277,7 +268,7 @@ router.get('/:id/appointments', authRequired, async (req, res) => {
 });
 
 // POST /api/organizations/:id/events
-router.post('/:id/events', authRequired, async (req, res) => {
+router.post('/:id/events', authRequired, requireOwnOrganization, async (req, res) => {
   const { title, description, event_date, start_time, end_time, location, event_type, capacity } = req.body;
 
   try {

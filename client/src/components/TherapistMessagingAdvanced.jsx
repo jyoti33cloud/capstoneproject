@@ -77,7 +77,7 @@ export default function TherapistMessagingAdvanced() {
       setSendForm({ parent_id: '', parent_search: '', message_type: 'general', subject: '', content: '' });
       fetchConversations();
     } catch (err) {
-      alert(' Failed to send message');
+      alert(' ' + (err.response?.data?.error || 'Failed to send message'));
     }
   }
 
@@ -97,7 +97,7 @@ export default function TherapistMessagingAdvanced() {
       setFollowUpForm({ parent_id: '', parent_search: '', advice_subject: '', advice_content: '' });
       fetchConversations();
     } catch (err) {
-      alert(' Failed to send follow-up');
+      alert(' ' + (err.response?.data?.error || 'Failed to send follow-up'));
     }
   }
 
@@ -115,7 +115,7 @@ export default function TherapistMessagingAdvanced() {
       }
       setEditForm({ messageId: '', subject: '', content: '' });
     } catch (err) {
-      alert(' Failed to edit message');
+      alert(err.response?.data?.error || 'Failed to edit message');
     }
   }
 
@@ -134,11 +134,11 @@ export default function TherapistMessagingAdvanced() {
   }
 
   async function handleDeleteConversation(parentId) {
-    if (!window.confirm(' Delete entire conversation? This cannot be undone!')) return;
+    if (!window.confirm('Delete all messages you wrote in this conversation? The other person\'s messages and appointment notices are kept. This cannot be undone.')) return;
 
     try {
       await api.delete(`/therapists/messages/conversation/${parentId}`);
-      alert(' Conversation deleted');
+      alert('Your messages were deleted');
       fetchConversations();
       setSelectedConversation(null);
     } catch (err) {
@@ -239,7 +239,7 @@ export default function TherapistMessagingAdvanced() {
                     onClick={() => handleDeleteConversation(selectedConversation)}
                     className="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition"
                   >
-                     Delete Conversation
+                     Delete my messages
                   </button>
                 </div>
 
@@ -252,7 +252,7 @@ export default function TherapistMessagingAdvanced() {
                       <div
                         key={msg.id}
                         className={`p-4 rounded-lg border ${
-                          msg.sender_id === msg.receiver_id
+                          msg.sender_id !== selectedConversation
                             ? 'bg-blue-50 border-blue-200 ml-12'
                             : 'bg-slate-50 border-slate-200 mr-12'
                         }`}
@@ -273,7 +273,7 @@ export default function TherapistMessagingAdvanced() {
                               </span>
                             )}
                           </div>
-                          <div className="ml-4 space-y-2 flex flex-col">
+                          {msg.sender_id !== selectedConversation && msg.message_type !== 'appointment_notice' && <div className="ml-4 space-y-2 flex flex-col">
                             <button
                               onClick={() => setEditForm({ messageId: msg.id, subject: msg.subject, content: msg.content })}
                               className="px-2 py-1 text-xs bg-blue-500 text-white rounded hover:bg-blue-600"
@@ -286,7 +286,7 @@ export default function TherapistMessagingAdvanced() {
                             >
                                Delete
                             </button>
-                          </div>
+                          </div>}
                         </div>
                       </div>
                     ))
@@ -319,7 +319,7 @@ export default function TherapistMessagingAdvanced() {
               {conversations
                 .filter((c) =>
                   c.name.toLowerCase().includes(sendForm.parent_search.toLowerCase()) ||
-                  c.email.toLowerCase().includes(sendForm.parent_search.toLowerCase())
+                  (c.email || '').toLowerCase().includes(sendForm.parent_search.toLowerCase())
                 )
                 .map((conv) => (
                   <div
@@ -421,7 +421,7 @@ export default function TherapistMessagingAdvanced() {
               {conversations
                 .filter((c) =>
                   c.name.toLowerCase().includes(followUpForm.parent_search.toLowerCase()) ||
-                  c.email.toLowerCase().includes(followUpForm.parent_search.toLowerCase())
+                  (c.email || '').toLowerCase().includes(followUpForm.parent_search.toLowerCase())
                 )
                 .map((conv) => (
                   <div

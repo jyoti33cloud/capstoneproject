@@ -1,28 +1,24 @@
-const router = require('express').Router();
+const router = require('../lib/router')();
 const pool = require('../db');
 const { authRequired } = require('../middleware/auth');
+const booking = require('../lib/booking');
+const { limitBookings } = require('../lib/rateLimits');
+
+// Whether this user is the parent or the therapist of an appointment.
+async function sideOf(user, id) {
+  const { rows } = await pool.query('SELECT parent_id, therapist_id FROM appointment_slots WHERE id = $1', [id]);
+  if (rows[0]?.parent_id === user.id) return 'parent';
+  if (rows[0]?.therapist_id === user.id && user.role === 'therapist') return 'therapist';
+  throw new booking.BookingError(404, 'Appointment not found');
+}
 
 // POST /api/appointments/request - Request appointment with therapist
-router.post('/request', authRequired, async (req, res) => {
-  const { therapist_id, appointment_date, start_time, end_time, notes } = req.body;
-
-  if (!therapist_id || !appointment_date || !start_time) {
-    return res.status(400).json({ error: 'Required fields missing' });
+router.post('/request', authRequired, limitBookings, booking.respond('Failed to request appointment', async (req) => {
+  if (req.user.role !== 'parent') {
+    throw new booking.BookingError(403, 'Only parents can request appointments');
   }
-
-  try {
-    const { rows } = await pool.query(
-      `INSERT INTO appointment_slots (therapist_id, parent_id, appointment_date, start_time, end_time, notes, status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
-       RETURNING *`,
-      [therapist_id, req.user.id, appointment_date, start_time, end_time || start_time, notes, 'requested']
-    );
-    res.status(201).json({ appointment: rows[0] });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Failed to request appointment' });
-  }
-});
+  return { status: 201, appointment: await booking.requestAppointment(req.user.id, req.body) };
+}));
 
 // GET /api/appointments/therapist - Get appointments for therapist
 router.get('/therapist', authRequired, async (req, res) => {
@@ -45,15 +41,20 @@ router.get('/therapist', authRequired, async (req, res) => {
 // GET /api/appointments/parent - Get appointments for parent
 router.get('/parent', authRequired, async (req, res) => {
   try {
+    // Without the therapist's email: requesting an appointment does not need their
+    // agreement, so anyone could collect the addresses.
     const { rows } = await pool.query(
-      `SELECT aps.*, u.name as therapist_name, u.email as therapist_email
+      `SELECT aps.*, TO_CHAR(aps.appointment_date, 'YYYY-MM-DD') as date, u.name as therapist_name,
+              (SELECT COUNT(*)::int FROM messages m
+               WHERE m.sender_id = aps.therapist_id AND m.receiver_id = $1 AND m.is_read = FALSE) as unread_messages,
+              CASE WHEN ${booking.IS_WAITING('aps')} THEN ${booking.expiresAt('aps')} END as expires_at
        FROM appointment_slots aps
        JOIN users u ON aps.therapist_id = u.id
        WHERE aps.parent_id = $1
        ORDER BY aps.appointment_date DESC, aps.start_time DESC`,
       [req.user.id]
     );
-    res.json({ appointments: rows });
+    res.json({ appointments: await booking.withChanges(rows) });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Failed to fetch appointments' });
@@ -61,48 +62,45 @@ router.get('/parent', authRequired, async (req, res) => {
 });
 
 // PUT /api/appointments/:id/status - Update appointment status
-router.put('/:id/status', authRequired, async (req, res) => {
+// Parents can only cancel. Therapists can confirm, cancel and complete their own.
+router.put('/:id/status', authRequired, booking.respond('Failed to update appointment', async (req) => {
   const { status } = req.body;
-  const validStatuses = ['confirmed', 'completed', 'cancelled', 'rescheduled'];
+  const id = Number(req.params.id);
+  if (!['confirmed', 'completed', 'cancelled'].includes(status)) throw new booking.BookingError(400, 'Invalid status');
 
-  if (!validStatuses.includes(status)) {
-    return res.status(400).json({ error: 'Invalid status' });
+  const side = await sideOf(req.user, id);
+  if (side === 'parent') {
+    if (status !== 'cancelled') {
+      throw new booking.BookingError(403, 'Only the therapist can confirm or complete an appointment');
+    }
+    return { appointment: await booking.cancelByParent(req.user, id) };
   }
-
-  try {
-    const { rows } = await pool.query(
-      `UPDATE appointment_slots SET status = $1, updated_at = NOW()
-       WHERE id = $2 AND (therapist_id = $3 OR parent_id = $3)
-       RETURNING *`,
-      [status, req.params.id, req.user.id]
-    );
-    if (!rows.length) return res.status(404).json({ error: 'Appointment not found' });
-    res.json({ appointment: rows[0] });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Failed to update appointment' });
-  }
-});
+  if (status === 'confirmed') return { appointment: await booking.accept(req.user, id) };
+  if (status === 'completed') return { appointment: await booking.complete(req.user, id) };
+  return { appointment: await booking.endByTherapist(req.user, id, req.body.reason, { reject: false }) };
+}));
 
 // PUT /api/appointments/:id/reschedule - Reschedule appointment
-router.put('/:id/reschedule', authRequired, async (req, res) => {
-  const { new_date, new_start_time, new_end_time } = req.body;
+// A time chosen by the parent has to be accepted by the therapist again.
+router.put('/:id/reschedule', authRequired, limitBookings, booking.respond('Failed to reschedule appointment', async (req) => {
+  const id = Number(req.params.id);
+  const time = { date: req.body.new_date, start: req.body.new_start_time, end: req.body.new_end_time };
+  const move = (await sideOf(req.user, id)) === 'parent' ? booking.moveByParent : booking.moveByTherapist;
+  return { appointment: await move(req.user, id, time) };
+}));
 
-  try {
-    const { rows } = await pool.query(
-      `UPDATE appointment_slots
-       SET appointment_date = $1, start_time = $2, end_time = $3, status = 'rescheduled', updated_at = NOW()
-       WHERE id = $4 AND (therapist_id = $5 OR parent_id = $5)
-       RETURNING *`,
-      [new_date, new_start_time, new_end_time, req.params.id, req.user.id]
-    );
-    if (!rows.length) return res.status(404).json({ error: 'Appointment not found' });
-    res.json({ appointment: rows[0] });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Failed to reschedule appointment' });
-  }
-});
+// PUT /api/appointments/:id/proposed-change - The parent's answer to a change proposed
+// by the therapist's organization. Body: { proposal_id, approve }
+router.put('/:id/proposed-change', authRequired, booking.respond('Failed to save your answer', async (req) => ({
+  appointment: await booking.answerChange(req.user, Number(req.params.id), {
+    proposalId: req.body.proposal_id, approve: req.body.approve
+  })
+})));
+
+// GET /api/appointments/:id/history - Every change, for the people in it and its organization
+router.get('/:id/history', authRequired, booking.respond('Failed to fetch the history', async (req) => ({
+  history: await booking.historyOf(req.user, Number(req.params.id))
+})));
 
 // POST /api/appointments/:id/session-notes - Add session notes (therapist only)
 router.post('/:id/session-notes', authRequired, async (req, res) => {

@@ -1,6 +1,7 @@
-const router = require('express').Router();
+const router = require('../lib/router')();
 const pool = require('../db');
 const { authRequired } = require('../middleware/auth');
+const booking = require('../lib/booking');
 
 // Middleware: Check organization admin
 async function isOrgAdmin(req, res, next) {
@@ -8,6 +9,12 @@ async function isOrgAdmin(req, res, next) {
     return res.status(403).json({ error: 'Organization admin access required' });
   }
   next();
+}
+
+async function requireOwn(req) {
+  const { rowCount } = await pool.query('SELECT 1 FROM appointment_slots WHERE id = $1 AND organization_id = $2',
+    [req.params.id, req.user.organization_id]);
+  if (!rowCount) throw new booking.BookingError(404, 'Appointment not found');
 }
 
 // ===== READ ENDPOINTS =====
@@ -19,14 +26,14 @@ router.get('/all', authRequired, isOrgAdmin, async (req, res) => {
 
   try {
     let query = `
-      SELECT aps.id, aps.appointment_date, aps.start_time, aps.end_time, aps.status, aps.notes,
+      SELECT aps.id, aps.appointment_date, aps.start_time, aps.end_time, aps.status, aps.notes, aps.cancellation_reason,
              tp.name as therapist_name, tp.id as therapist_id,
              pp.name as parent_name, pp.id as parent_id,
              pp.email as parent_email
       FROM appointment_slots aps
       JOIN users tp ON aps.therapist_id = tp.id
       JOIN users pp ON aps.parent_id = pp.id
-      WHERE tp.organization_id = $1
+      WHERE aps.organization_id = $1
     `;
     const params = [orgId];
 
@@ -54,7 +61,7 @@ router.get('/all', authRequired, isOrgAdmin, async (req, res) => {
     params.push(limit, offset);
 
     const { rows } = await pool.query(query, params);
-    res.json({ appointments: rows, limit: parseInt(limit), offset: parseInt(offset) });
+    res.json({ appointments: await booking.withChanges(rows), limit: parseInt(limit), offset: parseInt(offset) });
   } catch (err) {
     console.error('Get appointments error:', err);
     res.status(500).json({ error: 'Failed to fetch appointments' });
@@ -68,9 +75,9 @@ router.get('/therapist-schedules', authRequired, isOrgAdmin, async (req, res) =>
   try {
     const { rows } = await pool.query(
       `SELECT u.id, u.name,
-              (SELECT COUNT(*) FROM appointment_slots WHERE therapist_id = u.id AND status = 'confirmed' AND appointment_date >= CURRENT_DATE) as upcoming_count,
-              (SELECT COUNT(*) FROM appointment_slots WHERE therapist_id = u.id AND status = 'completed') as completed_count,
-              (SELECT appointment_date FROM appointment_slots WHERE therapist_id = u.id ORDER BY appointment_date ASC LIMIT 1) as next_appointment
+              (SELECT COUNT(*) FROM appointment_slots aps WHERE therapist_id = u.id AND aps.organization_id = $1 AND status = 'confirmed' AND appointment_date >= CURRENT_DATE) as upcoming_count,
+              (SELECT COUNT(*) FROM appointment_slots aps WHERE therapist_id = u.id AND aps.organization_id = $1 AND status = 'completed') as completed_count,
+              (SELECT appointment_date FROM appointment_slots aps WHERE therapist_id = u.id AND aps.organization_id = $1 ORDER BY appointment_date ASC LIMIT 1) as next_appointment
        FROM users u
        WHERE u.organization_id = $1 AND u.role = 'therapist'
        ORDER BY u.name`,
@@ -97,7 +104,7 @@ router.get('/history', authRequired, isOrgAdmin, async (req, res) => {
        JOIN users tp ON aps.therapist_id = tp.id
        JOIN users pp ON aps.parent_id = pp.id
        LEFT JOIN progress_notes pn ON aps.id = pn.appointment_id
-       WHERE tp.organization_id = $1 AND aps.status = 'completed'
+       WHERE aps.organization_id = $1 AND aps.status = 'completed'
        ORDER BY aps.appointment_date DESC
        LIMIT 100`,
       [orgId]
@@ -112,143 +119,40 @@ router.get('/history', authRequired, isOrgAdmin, async (req, res) => {
 
 // ===== UPDATE ENDPOINTS =====
 
-// PUT /api/org-appointments/:id/assign-therapist - Assign therapist
-router.put('/:id/assign-therapist', authRequired, isOrgAdmin, async (req, res) => {
-  const { therapist_id } = req.body;
-  const orgId = req.user.organization_id;
+// Another therapist or time is only proposed: the parent has to approve it first.
+const SENT = 'Sent to the parent for approval. The appointment stays as it is until they agree.';
 
-  if (!therapist_id) {
-    return res.status(400).json({ error: 'Therapist ID required' });
-  }
+// PUT /api/org-appointments/:id/assign-therapist - Propose another therapist
+router.put('/:id/assign-therapist', authRequired, isOrgAdmin, booking.respond('Failed to assign therapist', async (req) => {
+  const { therapist_id: therapistId } = req.body;
+  if (!therapistId) throw new booking.BookingError(400, 'Therapist ID required');
+  return { appointment: await booking.proposeChange(req.user, Number(req.params.id), { therapistId }), message: SENT };
+}));
 
-  try {
-    // Verify therapist belongs to organization
-    const therapistCheck = await pool.query(
-      `SELECT id FROM users WHERE id = $1 AND organization_id = $2 AND role = 'therapist'`,
-      [therapist_id, orgId]
-    );
+// PUT /api/org-appointments/:id/reschedule - Propose another time
+router.put('/:id/reschedule', authRequired, isOrgAdmin, booking.respond('Failed to reschedule appointment', async (req) => {
+  const { appointment_date: date, start_time: start, end_time: end } = req.body;
+  return { appointment: await booking.proposeChange(req.user, Number(req.params.id), { date, start, end }), message: SENT };
+}));
 
-    if (!therapistCheck.rowCount) {
-      return res.status(404).json({ error: 'Therapist not found in this organization' });
-    }
-
-    // Update appointment
-    const { rows } = await pool.query(
-      `UPDATE appointment_slots SET therapist_id = $1, updated_at = NOW()
-       WHERE id = $2 AND therapist_id IN (SELECT id FROM users WHERE organization_id = $3)
-       RETURNING *`,
-      [therapist_id, req.params.id, orgId]
-    );
-
-    if (!rows.length) {
-      return res.status(404).json({ error: 'Appointment not found' });
-    }
-
-    res.json({ appointment: rows[0], message: 'Therapist assigned successfully' });
-  } catch (err) {
-    console.error('Assign therapist error:', err);
-    res.status(500).json({ error: 'Failed to assign therapist' });
-  }
-});
-
-// PUT /api/org-appointments/:id/reschedule - Reschedule appointment
-router.put('/:id/reschedule', authRequired, isOrgAdmin, async (req, res) => {
-  const { appointment_date, start_time, end_time } = req.body;
-  const orgId = req.user.organization_id;
-
-  if (!appointment_date || !start_time) {
-    return res.status(400).json({ error: 'Date and start time required' });
-  }
-
-  try {
-    const { rows } = await pool.query(
-      `UPDATE appointment_slots SET appointment_date = $1, start_time = $2, end_time = $3, updated_at = NOW()
-       WHERE id = $4 AND therapist_id IN (SELECT id FROM users WHERE organization_id = $5)
-       RETURNING *`,
-      [appointment_date, start_time, end_time || null, req.params.id, orgId]
-    );
-
-    if (!rows.length) {
-      return res.status(404).json({ error: 'Appointment not found' });
-    }
-
-    res.json({ appointment: rows[0], message: 'Appointment rescheduled successfully' });
-  } catch (err) {
-    console.error('Reschedule error:', err);
-    res.status(500).json({ error: 'Failed to reschedule appointment' });
-  }
-});
-
-// PUT /api/org-appointments/:id/mark-completed - Mark completed
-router.put('/:id/mark-completed', authRequired, isOrgAdmin, async (req, res) => {
-  const orgId = req.user.organization_id;
-
-  try {
-    const { rows } = await pool.query(
-      `UPDATE appointment_slots SET status = 'completed', updated_at = NOW()
-       WHERE id = $1 AND therapist_id IN (SELECT id FROM users WHERE organization_id = $2)
-       RETURNING *`,
-      [req.params.id, orgId]
-    );
-
-    if (!rows.length) {
-      return res.status(404).json({ error: 'Appointment not found' });
-    }
-
-    res.json({ appointment: rows[0], message: 'Appointment marked completed' });
-  } catch (err) {
-    console.error('Mark completed error:', err);
-    res.status(500).json({ error: 'Failed to mark appointment completed' });
-  }
-});
+// PUT /api/org-appointments/:id/mark-completed - Refused: only the therapist who
+// held a session can say that it took place.
+router.put('/:id/mark-completed', authRequired, isOrgAdmin, booking.respond('Failed to mark appointment completed', async (req) => {
+  await requireOwn(req);
+  throw new booking.BookingError(403, 'Only the therapist can mark their session as completed');
+}));
 
 // PUT /api/org-appointments/:id/cancel - Cancel appointment
-router.put('/:id/cancel', authRequired, isOrgAdmin, async (req, res) => {
-  const { reason } = req.body;
-  const orgId = req.user.organization_id;
+router.put('/:id/cancel', authRequired, isOrgAdmin, booking.respond('Failed to cancel appointment', async (req) => ({
+  appointment: await booking.cancelByOrganization(req.user, Number(req.params.id), req.body?.reason),
+  message: 'Appointment cancelled'
+})));
 
-  try {
-    const { rows } = await pool.query(
-      `UPDATE appointment_slots SET status = 'cancelled', notes = $1, updated_at = NOW()
-       WHERE id = $2 AND therapist_id IN (SELECT id FROM users WHERE organization_id = $3)
-       RETURNING *`,
-      [reason || 'Cancelled by admin', req.params.id, orgId]
-    );
-
-    if (!rows.length) {
-      return res.status(404).json({ error: 'Appointment not found' });
-    }
-
-    res.json({ appointment: rows[0], message: 'Appointment cancelled' });
-  } catch (err) {
-    console.error('Cancel error:', err);
-    res.status(500).json({ error: 'Failed to cancel appointment' });
-  }
-});
-
-// ===== DELETE ENDPOINTS =====
-
-// DELETE /api/org-appointments/:id - Remove appointment
-router.delete('/:id', authRequired, isOrgAdmin, async (req, res) => {
-  const orgId = req.user.organization_id;
-
-  try {
-    const { rows } = await pool.query(
-      `DELETE FROM appointment_slots
-       WHERE id = $1 AND therapist_id IN (SELECT id FROM users WHERE organization_id = $2)
-       RETURNING id`,
-      [req.params.id, orgId]
-    );
-
-    if (!rows.length) {
-      return res.status(404).json({ error: 'Appointment not found' });
-    }
-
-    res.json({ message: 'Appointment removed successfully' });
-  } catch (err) {
-    console.error('Delete appointment error:', err);
-    res.status(500).json({ error: 'Failed to remove appointment' });
-  }
-});
+// DELETE /api/org-appointments/:id - Refused: appointments and their therapy notes are
+// kept. Cancelling is the way to end one.
+router.delete('/:id', authRequired, isOrgAdmin, booking.respond('Failed to remove appointment', async (req) => {
+  await requireOwn(req);
+  throw new booking.BookingError(403, 'Appointments are kept as a record and cannot be deleted. You can cancel this appointment instead.');
+}));
 
 module.exports = router;

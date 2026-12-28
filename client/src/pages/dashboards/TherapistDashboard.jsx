@@ -4,16 +4,37 @@ import api from '../../api';
 import TherapistDashboardOverview from '../../components/TherapistDashboardOverview';
 import TherapistAppointmentsManagement from '../../components/TherapistAppointmentsManagement';
 import TherapistMessagingAdvanced from '../../components/TherapistMessagingAdvanced';
+import {
+  DocumentRequestNotice,
+  DocumentRequestPanel,
+  documentRequestLabel
+} from '../../components/TherapistDocumentRequest';
+import { DocumentActions, DocumentFileInfo, DocumentUpload } from '../../components/VerificationDocuments';
 
 export default function TherapistDashboard() {
   const { user, logout } = useAuth();
   const [stats, setStats] = useState(null);
   const [activeTab, setActiveTab] = useState('overview');
   const [loading, setLoading] = useState(true);
+  const [verification, setVerification] = useState(null);
 
   useEffect(() => {
     fetchDashboard();
   }, []);
+
+  // Checked again on every tab change so a new document request shows up.
+  useEffect(() => {
+    fetchVerification();
+  }, [activeTab]);
+
+  async function fetchVerification() {
+    try {
+      const { data } = await api.get('/verification/status');
+      setVerification(data);
+    } catch (err) {
+      console.error(err);
+    }
+  }
 
   async function fetchDashboard() {
     try {
@@ -78,8 +99,13 @@ export default function TherapistDashboard() {
 
       {/* Content */}
       <main className="max-w-7xl mx-auto px-6 py-8">
+        <DocumentRequestNotice
+          status={verification}
+          onOpen={activeTab === 'verification' ? null : () => setActiveTab('verification')}
+        />
+
         {activeTab === 'overview' && (
-          <TherapistDashboardOverview />
+          <TherapistDashboardOverview documentRequest={verification?.document_request} />
         )}
 
         {activeTab === 'appointments' && <TherapistAppointmentsManagement />}
@@ -87,7 +113,7 @@ export default function TherapistDashboard() {
         {activeTab === 'qualifications' && <QualificationsTab />}
         {activeTab === 'availability' && <AvailabilityTab />}
         {activeTab === 'progress' && <ProgressNotesTab />}
-        {activeTab === 'verification' && <VerificationTab />}
+        {activeTab === 'verification' && <VerificationTab onChange={fetchVerification} />}
         {activeTab === 'messaging' && <TherapistMessagingAdvanced />}
       </main>
     </div>
@@ -213,19 +239,42 @@ function ProfileTab() {
     languages: 'English',
     specializations: ''
   });
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+
+  // Without the saved profile, saving would overwrite it with an empty one.
+  useEffect(() => {
+    api.get('/therapists/profile').then(({ data }) => {
+      if (data.profile) {
+        const { bio, years_experience, consultation_fee, languages, specializations } = data.profile;
+        setProfile({
+          bio: bio || '', years_experience: years_experience ?? 0, consultation_fee: consultation_fee ?? 0,
+          languages: languages || '', specializations: specializations || ''
+        });
+      }
+      setLoading(false);
+    }).catch(() => setFailed(true));
+  }, []);
 
   async function handleSave() {
     setLoading(true);
     try {
-      await api.post('/therapists/profile', profile);
+      try {
+        await api.post('/therapists/profile', profile);
+      } catch (err) {
+        if (err.response?.data?.code !== 'REVIEW_REQUIRED') throw err;
+        if (!window.confirm(`${err.response.data.error}\n\nSave anyway?`)) return;
+        await api.post('/therapists/profile', { ...profile, confirm_review: true });
+      }
       alert('Profile saved successfully!');
     } catch (err) {
-      alert('Failed to save profile');
+      alert(err.response?.data?.error || 'Failed to save profile');
     } finally {
       setLoading(false);
     }
   }
+
+  if (failed) return <p role="alert" className="text-red-700">Your profile could not be loaded. Please try again later.</p>;
 
   return (
     <div>
@@ -272,7 +321,7 @@ function ProfileTab() {
             disabled={loading}
             className="w-full bg-blue-600 hover:bg-blue-700 text-white font-semibold py-3 rounded-lg transition disabled:opacity-60"
           >
-            {loading ? 'Saving...' : 'Save Profile'}
+            {loading ? 'Please wait...' : 'Save Profile'}
           </button>
         </div>
       </div>
@@ -316,7 +365,7 @@ function QualificationsTab() {
       setNewQual({ qualification_type: 'certificate', title: '', issuing_organization: '', issue_date: '', expiry_date: '' });
       fetchQualifications();
     } catch (err) {
-      alert('Failed to add qualification');
+      alert(err.response?.data?.error || 'Failed to add qualification');
     }
   }
 
@@ -326,7 +375,7 @@ function QualificationsTab() {
         await api.delete(`/therapists/qualifications/${id}`);
         fetchQualifications();
       } catch (err) {
-        alert('Failed to delete');
+        alert(err.response?.data?.error || 'Failed to delete');
       }
     }
   }
@@ -407,6 +456,7 @@ function QualCard({ qual, onDelete }) {
       <div className="flex justify-between items-start">
         <div>
           <h3 className="font-bold text-slate-900">{qual.title}</h3>
+          {!qual.reviewed && <p className="text-sm text-amber-700 mt-1">Not shown to parents until an administrator has reviewed it</p>}
           <p className="text-sm text-slate-600 mt-2">Organization: {qual.issuing_organization}</p>
           <p className="text-sm text-slate-600">Type: <span className="font-semibold">{qual.qualification_type}</span></p>
           {qual.issue_date && <p className="text-sm text-slate-600">Issued: {qual.issue_date}</p>}
@@ -455,13 +505,26 @@ function AvailabilityTab() {
       setNewAvail({ day_of_week: 0, start_time: '09:00', end_time: '17:00' });
       fetchAvailability();
     } catch (err) {
-      alert('Failed to set availability');
+      alert(err.response?.data?.error || 'Failed to set availability');
+    }
+  }
+
+  async function removeAvailability(id) {
+    try {
+      await api.delete(`/therapists/availability/${id}`);
+      fetchAvailability();
+    } catch (err) {
+      alert('Failed to remove availability');
     }
   }
 
   return (
     <div>
-      <h2 className="text-xl font-bold text-slate-900 mb-6">Availability Schedule</h2>
+      <h2 className="text-xl font-bold text-slate-900 mb-2">Availability Schedule</h2>
+      <p className="text-slate-600 mb-6">
+        Once you are verified, parents can request one-hour appointments within these hours (Nepal time).
+        Adding a day again replaces its hours.
+      </p>
 
       <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-200 mb-8 max-w-2xl">
         <h3 className="font-bold text-slate-900 mb-4">Add Available Times</h3>
@@ -513,9 +576,18 @@ function AvailabilityTab() {
       ) : (
         <div className="space-y-3">
           {availability.map((avail) => (
-            <div key={avail.id} className="bg-white rounded-2xl p-4 shadow-sm border border-slate-200">
-              <p className="font-bold text-slate-900">{days[avail.day_of_week]}</p>
-              <p className="text-sm text-slate-600 mt-1">⏰ {avail.start_time} - {avail.end_time}</p>
+            <div key={avail.id} className="bg-white rounded-2xl p-4 shadow-sm border border-slate-200 flex items-center justify-between">
+              <div>
+                <p className="font-bold text-slate-900">{days[avail.day_of_week]}</p>
+                <p className="text-sm text-slate-600 mt-1">⏰ {avail.start_time} - {avail.end_time}</p>
+              </div>
+              <button
+                onClick={() => removeAvailability(avail.id)}
+                aria-label={`Remove ${days[avail.day_of_week]}`}
+                className="px-4 py-2 rounded-lg border border-red-200 text-red-600 text-sm font-medium hover:bg-red-50"
+              >
+                Remove
+              </button>
             </div>
           ))}
         </div>
@@ -731,14 +803,11 @@ function SelectField({ label, value, onChange, options }) {
 // NEW TABS BELOW - Add these to the existing file
 
 // Verification Tab Component
-export function VerificationTab() {
+export function VerificationTab({ onChange }) {
   const [documents, setDocuments] = useState([]);
   const [status, setStatus] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [newDoc, setNewDoc] = useState({
-    document_type: 'license',
-    document_url: ''
-  });
+  const [newDocType, setNewDocType] = useState('license');
 
   useEffect(() => {
     fetchVerificationData();
@@ -759,33 +828,25 @@ export function VerificationTab() {
     }
   }
 
-  async function uploadDocument() {
-    if (!newDoc.document_url) {
-      alert('Please enter document URL');
-      return;
-    }
-    try {
-      await api.post('/verification/upload', newDoc);
-      setNewDoc({ document_type: 'license', document_url: '' });
-      fetchVerificationData();
-      alert('Document uploaded! Pending admin review.');
-    } catch (err) {
-      alert('Failed to upload document');
-    }
+  async function refresh() {
+    await Promise.all([fetchVerificationData(), onChange?.()]);
   }
 
   async function deleteDocument(id) {
     if (confirm('Delete this document?')) {
       try {
         await api.delete(`/verification/document/${id}`);
-        fetchVerificationData();
+        refresh();
       } catch (err) {
-        alert('Failed to delete');
+        alert(err.response?.data?.error || 'Failed to delete');
       }
     }
   }
 
   if (loading) return <p className="text-slate-600">Loading...</p>;
+  if (!status) return <p className="text-slate-600">Could not load your verification details. Please try again.</p>;
+
+  const documentsRequested = status.profile_status?.verification_status === 'pending_documents';
 
   return (
     <div>
@@ -800,7 +861,11 @@ export function VerificationTab() {
           : 'bg-orange-50 border-orange-300'
       }`}>
         <h3 className="font-bold text-lg mb-3">
-          {status.profile_status?.is_verified ? ' Verified' : ' Verification Pending'}
+          {status.profile_status?.is_verified
+            ? ' Verified'
+            : documentsRequested
+            ? documentRequestLabel(status.document_request)
+            : ' Verification Pending'}
         </h3>
         <div className="grid grid-cols-3 gap-4 text-sm">
           <div>
@@ -818,41 +883,36 @@ export function VerificationTab() {
         </div>
       </div>
 
+      {status.document_request && (
+        <DocumentRequestPanel request={status.document_request} onSubmitted={refresh} />
+      )}
+
       {/* Upload Form */}
       <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-200 mb-8 max-w-2xl">
         <h3 className="font-bold text-slate-900 mb-4">Upload New Document</h3>
         <div className="space-y-4">
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-2">Document Type</label>
+            <label htmlFor="new-document-type" className="block text-sm font-medium text-slate-700 mb-2">Document Type</label>
             <select
-              value={newDoc.document_type}
-              onChange={(e) => setNewDoc({ ...newDoc, document_type: e.target.value })}
+              id="new-document-type"
+              value={newDocType}
+              onChange={(e) => setNewDocType(e.target.value)}
               className="w-full rounded-lg border border-slate-200 px-4 py-3 focus:ring-2 focus:ring-blue-500 outline-none"
             >
               <option value="license">License</option>
               <option value="certificate">Certificate</option>
               <option value="degree">Degree</option>
               <option value="registration">Registration</option>
+              <option value="other">Other</option>
             </select>
           </div>
 
-          <div>
-            <label className="block text-sm font-medium text-slate-700 mb-2">Document URL</label>
-            <input
-              type="text"
-              value={newDoc.document_url}
-              onChange={(e) => setNewDoc({ ...newDoc, document_url: e.target.value })}
-              placeholder="https://example.com/document.pdf"
-              className="w-full rounded-lg border border-slate-200 px-4 py-3 focus:ring-2 focus:ring-blue-500 outline-none"
-            />
-          </div>
-
-          <button
-            onClick={uploadDocument}
-            className="w-full bg-blue-600 hover:bg-blue-700 text-white font-semibold py-2 rounded-lg transition"
-          >
-            Upload Document
-          </button>
+          <DocumentUpload
+            documentType={newDocType}
+            label="File"
+            buttonText="Upload Document"
+            onUploaded={refresh}
+          />
         </div>
       </div>
 
@@ -878,20 +938,19 @@ export function VerificationTab() {
                   <p className="text-sm text-slate-600 mt-1">
                     Submitted: {new Date(doc.created_at).toLocaleDateString()}
                   </p>
-                  {doc.admin_notes && (
-                    <p className="text-sm text-slate-600 mt-2 bg-slate-50 p-2 rounded">
-                      Admin Notes: {doc.admin_notes}
-                    </p>
+                  <DocumentFileInfo doc={doc} />
+                </div>
+                <div className="flex flex-wrap justify-end gap-2">
+                  <DocumentActions doc={doc} linkPath={`/verification/documents/${doc.id}/link`} />
+                  {doc.status === 'pending' && doc.can_delete && (
+                    <button
+                      onClick={() => deleteDocument(doc.id)}
+                      className="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition text-sm"
+                    >
+                      Delete
+                    </button>
                   )}
                 </div>
-                {doc.status === 'pending' && (
-                  <button
-                    onClick={() => deleteDocument(doc.id)}
-                    className="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition text-sm"
-                  >
-                    Delete
-                  </button>
-                )}
               </div>
             </div>
           ))}

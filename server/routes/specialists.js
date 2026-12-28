@@ -1,11 +1,14 @@
-const router = require('express').Router();
+const router = require('../lib/router')();
 const pool = require('../db');
+
+// Public (no login): leaves out reviewers, their reasons and the email address.
+const LISTED = 'id, name, type, specialty, location, contact_phone, rating, image_url, verified';
 
 // GET /api/specialists?type=specialist|center|all&q=
 router.get('/', async (req, res) => {
   const { type = 'all', q = '' } = req.query;
   try {
-    let sql = 'SELECT * FROM specialists WHERE 1=1';
+    let sql = `SELECT ${LISTED} FROM specialists WHERE 1=1`;
     const params = [];
     if (type !== 'all') {
       params.push(type);
@@ -26,7 +29,7 @@ router.get('/', async (req, res) => {
 
 // GET /api/specialists/:id
 router.get('/:id', async (req, res) => {
-  const { rows } = await pool.query('SELECT * FROM specialists WHERE id = $1', [req.params.id]);
+  const { rows } = await pool.query(`SELECT ${LISTED} FROM specialists WHERE id = $1`, [req.params.id]);
   if (!rows.length) return res.status(404).json({ error: 'Not found' });
   res.json(rows[0]);
 });

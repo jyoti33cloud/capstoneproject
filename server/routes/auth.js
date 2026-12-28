@@ -1,4 +1,4 @@
-const router = require('express').Router();
+const router = require('../lib/router')();
 const pool = require('../db');
 const { authRequired } = require('../middleware/auth');
 
@@ -20,25 +20,28 @@ router.post('/select-role', authRequired, async (req, res) => {
     return res.status(400).json({ error: 'Invalid role selected' });
   }
 
+  if (organizationId && role === 'therapist') {
+    return res.status(403).json({ error: 'You can only join an organization by accepting its invitation' });
+  }
+
+  // Chosen once. Repeating the same choice is harmless; a change needs an administrator.
+  if (req.user.role_selected) {
+    return req.user.role === role
+      ? res.json({ user: req.user, message: `Role set to ${role}` })
+      : res.status(403).json({ error: 'Your role is already set. Contact an Asha administrator to change it.' });
+  }
+
   try {
-    const uid = req.user.id;
-
-    const updateQuery = role === 'therapist' && organizationId
-      ? `UPDATE users SET role = $1, organization_id = $2, role_selected = TRUE
-         WHERE id = $3
-         RETURNING id, name, email, avatar_url, role, organization_id, role_selected`
-      : `UPDATE users SET role = $1, role_selected = TRUE
-         WHERE id = $2
-         RETURNING id, name, email, avatar_url, role, organization_id, role_selected`;
-
-    const params = role === 'therapist' && organizationId
-      ? [role, organizationId, uid]
-      : [role, uid];
-
-    const { rows } = await pool.query(updateQuery, params);
+    // Never keeps an earlier organization: the role would then grant access to it.
+    const { rows } = await pool.query(
+      `UPDATE users SET role = $1, role_selected = TRUE, organization_id = NULL
+       WHERE id = $2 AND role_selected = FALSE AND role <> 'admin'
+       RETURNING id, name, email, avatar_url, role, organization_id, role_selected`,
+      [role, req.user.id]
+    );
 
     if (!rows.length) {
-      return res.status(404).json({ error: 'User not found' });
+      return res.status(403).json({ error: 'Your role is already set. Contact an Asha administrator to change it.' });
     }
 
     res.json({
@@ -52,7 +55,7 @@ router.post('/select-role', authRequired, async (req, res) => {
       });
     }
     console.error('Role selection error:', err);
-    res.status(500).json({ error: 'Failed to set role: ' + err.message });
+    res.status(500).json({ error: 'Failed to set role' });
   }
 });
 

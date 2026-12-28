@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { UserSearch, CalendarDays, Clock, CheckCircle2, Check } from 'lucide-react';
 import Layout from '../components/Layout';
+import RegisteredTherapistsLink from '../components/RegisteredTherapistsLink';
 import { useLang } from '../context/LangContext';
 import api from '../api';
 
@@ -67,6 +68,8 @@ export default function BookAppointment() {
         <h1 className="text-xl font-semibold text-slate-900">{t('book_session')}</h1>
         <p className="text-slate-600 text-sm mt-1">{t('book_session_sub')}</p>
       </div>
+
+      <RegisteredTherapistsLink />
 
       <section className="mb-6">
         <h2 className="flex items-center gap-2 text-green-700 font-semibold mb-3">

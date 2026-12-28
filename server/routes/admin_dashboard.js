@@ -1,10 +1,14 @@
-const router = require('express').Router();
+const router = require('../lib/router')();
 const pool = require('../db');
 const { authRequired, isAuthorizedAdmin: isAdmin } = require('../middleware/auth');
+const { auditColumns, pageOf, requireMainAdmin } = require('../middleware/adminPermissions');
+
+const EXPORT_TYPES = ['full', 'users', 'therapists', 'organizations', 'appointments'];
 
 // GET /api/admin/dashboard/overview - Complete overview with all stats
 router.get('/overview', authRequired, isAdmin, async (req, res) => {
   try {
+    const logColumns = await auditColumns(req.user);
     // Fetch all metrics in parallel
     const [
       totalUsers,
@@ -40,7 +44,7 @@ router.get('/overview', authRequired, isAdmin, async (req, res) => {
 
       // Recent activities (last 10 audit logs)
       pool.query(
-        `SELECT al.*, u.name as admin_name
+        `SELECT ${logColumns}, u.name as admin_name
          FROM audit_logs al
          LEFT JOIN users u ON al.admin_id = u.id
          ORDER BY al.created_at DESC
@@ -108,11 +112,12 @@ router.get('/appointments-by-status', authRequired, isAdmin, async (req, res) =>
 
 // GET /api/admin/dashboard/recent-activities - Get recent activities with filters
 router.get('/recent-activities', authRequired, isAdmin, async (req, res) => {
-  const { limit = 20, offset = 0, action_type } = req.query;
+  const { action_type } = req.query;
+  const { limit, offset } = pageOf(req.query);
 
   try {
     let query = `
-      SELECT al.*, u.name as admin_name
+      SELECT ${await auditColumns(req.user)}, u.name as admin_name
       FROM audit_logs al
       LEFT JOIN users u ON al.admin_id = u.id
     `;
@@ -135,8 +140,10 @@ router.get('/recent-activities', authRequired, isAdmin, async (req, res) => {
 });
 
 // GET /api/admin/dashboard/export - Export data as JSON
-router.get('/export', authRequired, isAdmin, async (req, res) => {
-  const { type = 'full' } = req.query; // full, users, therapists, organizations, appointments
+// Everyone's emails and appointments, so only for main administrators.
+router.get('/export', authRequired, isAdmin, requireMainAdmin, async (req, res) => {
+  const { type = 'full' } = req.query;
+  if (!EXPORT_TYPES.includes(type)) return res.status(400).json({ error: 'Unknown export type' });
 
   try {
     const exportData = {};
@@ -181,6 +188,11 @@ router.get('/export', authRequired, isAdmin, async (req, res) => {
       );
       exportData.appointments = rows;
     }
+
+    await pool.query(
+      `INSERT INTO audit_logs (admin_id, action, entity_type, changes) VALUES ($1, 'EXPORT_DATA', 'export', $2)`,
+      [req.user.id, JSON.stringify({ type })]
+    );
 
     // Return as JSON
     res.json({

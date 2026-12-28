@@ -1,12 +1,22 @@
-const router = require('express').Router();
+const router = require('../lib/router')();
 const pool = require('../db');
 const { authRequired, isAuthorizedAdmin: isAdmin } = require('../middleware/auth');
+const {
+  auditColumns,
+  pageOf,
+  protectAdministrators,
+  refuseSelf,
+  requireDocumentAdmin,
+  requireTherapistVerifier,
+  requireUserManager
+} = require('../middleware/adminPermissions');
 
 // ============ USER MANAGEMENT ============
 
 // GET /api/admin/users - List all users with filters
-router.get('/users', authRequired, isAdmin, async (req, res) => {
-  const { role, limit = 20, offset = 0 } = req.query;
+router.get('/users', authRequired, isAdmin, requireUserManager, async (req, res) => {
+  const { role } = req.query;
+  const { limit, offset } = pageOf(req.query);
   try {
     let query = 'SELECT id, name, email, role, created_at FROM users';
     let params = [];
@@ -32,11 +42,15 @@ router.get('/users', authRequired, isAdmin, async (req, res) => {
 });
 
 // PUT /api/admin/users/:id/suspend - Suspend user account
-router.put('/users/:id/suspend', authRequired, isAdmin, async (req, res) => {
+router.put('/users/:id/suspend', authRequired, isAdmin, requireUserManager, refuseSelf, protectAdministrators(), async (req, res) => {
   const { reason } = req.body;
   try {
-    // In a real app, add is_suspended column to users table
-    // For now, we'll just log it
+    const { rowCount } = await pool.query(
+      'UPDATE users SET deactivated_at = COALESCE(deactivated_at, NOW()) WHERE id = $1',
+      [req.params.id]
+    );
+    if (!rowCount) return res.status(404).json({ error: 'User not found' });
+
     await pool.query(
       `INSERT INTO audit_logs (admin_id, action, entity_type, entity_id, changes)
        VALUES ($1, $2, $3, $4, $5)`,
@@ -51,9 +65,15 @@ router.put('/users/:id/suspend', authRequired, isAdmin, async (req, res) => {
 });
 
 // PUT /api/admin/users/:id/ban - Ban user permanently
-router.put('/users/:id/ban', authRequired, isAdmin, async (req, res) => {
+router.put('/users/:id/ban', authRequired, isAdmin, requireUserManager, refuseSelf, protectAdministrators(), async (req, res) => {
   const { reason } = req.body;
   try {
+    const { rowCount } = await pool.query(
+      'UPDATE users SET banned = TRUE, ban_reason = $1, banned_by = $2, banned_at = NOW() WHERE id = $3',
+      [reason || 'Admin ban', req.user.id, req.params.id]
+    );
+    if (!rowCount) return res.status(404).json({ error: 'User not found' });
+
     await pool.query(
       `INSERT INTO audit_logs (admin_id, action, entity_type, entity_id, changes)
        VALUES ($1, $2, $3, $4, $5)`,
@@ -70,7 +90,7 @@ router.put('/users/:id/ban', authRequired, isAdmin, async (req, res) => {
 // ============ THERAPIST VERIFICATION ============
 
 // GET /api/admin/therapist-verification - List pending therapist verifications
-router.get('/therapist-verification', authRequired, isAdmin, async (req, res) => {
+router.get('/therapist-verification', authRequired, isAdmin, requireTherapistVerifier, async (req, res) => {
   const { status = 'pending', limit = 20, offset = 0 } = req.query;
   try {
     const { rows } = await pool.query(
@@ -90,10 +110,12 @@ router.get('/therapist-verification', authRequired, isAdmin, async (req, res) =>
 });
 
 // GET /api/admin/therapists/:id/documents - Get therapist documents
-router.get('/therapists/:id/documents', authRequired, isAdmin, async (req, res) => {
+router.get('/therapists/:id/documents', authRequired, isAdmin, requireDocumentAdmin, async (req, res) => {
   try {
     const { rows } = await pool.query(
-      `SELECT * FROM verification_documents WHERE user_id = $1 ORDER BY created_at DESC`,
+      `SELECT id, user_id, document_type, status, admin_notes, created_at, reviewed_at, reviewed_by,
+              original_filename, mime_type, size_bytes, document_url IS NOT NULL AS is_external
+       FROM verification_documents WHERE user_id = $1 ORDER BY created_at DESC`,
       [req.params.id]
     );
     res.json({ documents: rows });
@@ -104,22 +126,37 @@ router.get('/therapists/:id/documents', authRequired, isAdmin, async (req, res) 
 });
 
 // PUT /api/admin/therapist-verification/:id/approve
-router.put('/therapist-verification/:id/approve', authRequired, isAdmin, async (req, res) => {
+router.put('/therapist-verification/:id/approve', authRequired, isAdmin, requireTherapistVerifier, async (req, res) => {
+  const approvalNotes = req.body?.approval_notes || null;
+  // What the administrator was looking at, so that nothing added meanwhile is approved unseen.
+  const { qualification_id: seenId, specializations, years_experience: years } = req.body?.seen || {};
   try {
+    // Clear any earlier rejection or revocation; audit_logs keeps that history.
     const { rows } = await pool.query(
-      `UPDATE therapist_profiles SET verification_status = $1, is_verified = true, updated_at = NOW()
-       WHERE user_id = $2
+      `UPDATE therapist_profiles
+       SET verification_status = $1, is_verified = TRUE,
+           approval_notes = $2, verified_at = NOW(),
+           rejection_reason = NULL, rejected_at = NULL,
+           revocation_reason = NULL, revoked_at = NULL,
+           updated_at = NOW()
+       WHERE user_id = $3 AND ($4::boolean IS NOT TRUE OR (
+         COALESCE(specializations, '') = COALESCE($5, '') AND years_experience IS NOT DISTINCT FROM $6
+         AND NOT EXISTS (SELECT 1 FROM therapist_qualifications q WHERE q.user_id = $3 AND q.id > $7)))
        RETURNING *`,
-      ['approved', req.params.id]
+      ['approved', approvalNotes, req.params.id, Boolean(req.body?.seen), specializations ?? null, Number(years) || 0, Number(seenId) || 0]
     );
 
-    if (rows.length) {
-      await pool.query(
-        `INSERT INTO audit_logs (admin_id, action, entity_type, entity_id)
-         VALUES ($1, $2, $3, $4)`,
-        [req.user.id, 'APPROVE_THERAPIST', 'therapist_profiles', req.params.id]
-      );
+    if (!rows.length) {
+      const { rowCount } = await pool.query('SELECT 1 FROM therapist_profiles WHERE user_id = $1', [req.params.id]);
+      if (rowCount) return res.status(409).json({ error: 'The therapist has just changed their profile. Please look at it again.' });
+      return res.status(404).json({ error: 'Therapist profile not found' });
     }
+
+    await pool.query(
+      `INSERT INTO audit_logs (admin_id, action, entity_type, entity_id, changes)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [req.user.id, 'APPROVE_THERAPIST', 'therapist_profiles', req.params.id, JSON.stringify({ approval_notes: approvalNotes })]
+    );
 
     res.json({ therapist: rows[0], message: 'Therapist approved' });
   } catch (err) {
@@ -129,23 +166,28 @@ router.put('/therapist-verification/:id/approve', authRequired, isAdmin, async (
 });
 
 // PUT /api/admin/therapist-verification/:id/reject
-router.put('/therapist-verification/:id/reject', authRequired, isAdmin, async (req, res) => {
-  const { reason } = req.body;
+router.put('/therapist-verification/:id/reject', authRequired, isAdmin, requireTherapistVerifier, async (req, res) => {
+  // The admin screens send either `rejection_reason` or `reason`.
+  const reason = req.body?.rejection_reason || req.body?.reason || null;
   try {
     const { rows } = await pool.query(
-      `UPDATE therapist_profiles SET verification_status = $1, updated_at = NOW()
-       WHERE user_id = $2
+      `UPDATE therapist_profiles
+       SET verification_status = $1, is_verified = FALSE,
+           rejection_reason = $2, rejected_at = NOW(), updated_at = NOW()
+       WHERE user_id = $3
        RETURNING *`,
-      ['rejected', req.params.id]
+      ['rejected', reason, req.params.id]
     );
 
-    if (rows.length) {
-      await pool.query(
-        `INSERT INTO audit_logs (admin_id, action, entity_type, entity_id, changes)
-         VALUES ($1, $2, $3, $4, $5)`,
-        [req.user.id, 'REJECT_THERAPIST', 'therapist_profiles', req.params.id, JSON.stringify({ reason })]
-      );
+    if (!rows.length) {
+      return res.status(404).json({ error: 'Therapist profile not found' });
     }
+
+    await pool.query(
+      `INSERT INTO audit_logs (admin_id, action, entity_type, entity_id, changes)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [req.user.id, 'REJECT_THERAPIST', 'therapist_profiles', req.params.id, JSON.stringify({ reason })]
+    );
 
     res.json({ therapist: rows[0], message: 'Therapist rejected' });
   } catch (err) {
@@ -279,10 +321,10 @@ router.get('/dashboard', authRequired, isAdmin, async (req, res) => {
 
 // GET /api/admin/audit-logs
 router.get('/audit-logs', authRequired, isAdmin, async (req, res) => {
-  const { limit = 50, offset = 0 } = req.query;
+  const { limit, offset } = pageOf(req.query, 50);
   try {
     const { rows } = await pool.query(
-      `SELECT al.*, u.name as admin_name
+      `SELECT ${await auditColumns(req.user)}, u.name as admin_name
        FROM audit_logs al
        LEFT JOIN users u ON al.admin_id = u.id
        ORDER BY al.created_at DESC

@@ -1,6 +1,8 @@
-const router = require('express').Router();
+const router = require('../lib/router')();
 const pool = require('../db');
 const { authRequired } = require('../middleware/auth');
+const { limitInvitations } = require('../lib/rateLimits');
+const { inviteToOrganization } = require('../lib/organizationInvitations');
 
 // Middleware: Check if organization admin
 async function isOrgAdmin(req, res, next) {
@@ -42,24 +44,21 @@ router.get('/overview', authRequired, isOrgAdmin, async (req, res) => {
       // Active clients/families (unique parents with appointments at this org)
       pool.query(
         `SELECT COUNT(DISTINCT aps.parent_id) as count FROM appointment_slots aps
-         JOIN users t ON aps.therapist_id = t.id
-         WHERE t.organization_id = $1 AND aps.status != 'cancelled'`,
+         WHERE aps.organization_id = $1 AND aps.status != 'cancelled'`,
         [orgId]
       ),
 
       // Monthly therapy sessions
       pool.query(
         `SELECT COUNT(*) as count FROM appointment_slots aps
-         JOIN users t ON aps.therapist_id = t.id
-         WHERE t.organization_id = $1 AND EXTRACT(MONTH FROM aps.appointment_date) = EXTRACT(MONTH FROM NOW())`,
+         WHERE aps.organization_id = $1 AND EXTRACT(MONTH FROM aps.appointment_date) = EXTRACT(MONTH FROM NOW())`,
         [orgId]
       ),
 
       // Upcoming appointments
       pool.query(
         `SELECT COUNT(*) as count FROM appointment_slots aps
-         JOIN users t ON aps.therapist_id = t.id
-         WHERE t.organization_id = $1 AND aps.appointment_date >= CURRENT_DATE AND aps.status != 'cancelled'`,
+         WHERE aps.organization_id = $1 AND aps.appointment_date >= CURRENT_DATE AND aps.status != 'cancelled'`,
         [orgId]
       ),
 
@@ -82,7 +81,7 @@ router.get('/overview', authRequired, isOrgAdmin, async (req, res) => {
          FROM appointment_slots aps
          JOIN users u1 ON aps.therapist_id = u1.id
          JOIN users u2 ON aps.parent_id = u2.id
-         WHERE u1.organization_id = $1
+         WHERE aps.organization_id = $1
          ORDER BY aps.appointment_date DESC
          LIMIT 5`,
         [orgId]
@@ -110,11 +109,9 @@ router.get('/overview', authRequired, isOrgAdmin, async (req, res) => {
         `SELECT
            (SELECT COUNT(*) FROM organization_members WHERE organization_id = $1) as total_staff,
            (SELECT COUNT(*) FROM appointment_slots aps
-            JOIN users t ON aps.therapist_id = t.id
-            WHERE t.organization_id = $1 AND aps.status = 'completed') as completed_sessions,
+            WHERE aps.organization_id = $1 AND aps.status = 'completed') as completed_sessions,
            (SELECT COUNT(DISTINCT parent_id) FROM appointment_slots aps
-            JOIN users t ON aps.therapist_id = t.id
-            WHERE t.organization_id = $1) as total_clients,
+            WHERE aps.organization_id = $1) as total_clients,
            (SELECT COUNT(*) FROM organization_services WHERE organization_id = $1) as active_services
          `,
         [orgId]
@@ -139,130 +136,50 @@ router.get('/overview', authRequired, isOrgAdmin, async (req, res) => {
     });
   } catch (err) {
     console.error('Overview error:', err);
-    res.status(500).json({ error: 'Failed to fetch overview', details: err.message });
+    res.status(500).json({ error: 'Failed to fetch overview' });
   }
 });
 
 // ===== TEAM MANAGEMENT ENDPOINTS =====
 
-// CREATE - Add therapist
-router.post('/staff/add-therapist', authRequired, isOrgAdmin, async (req, res) => {
-  const { name, email, specialization, position } = req.body;
-  const orgId = req.user.organization_id;
+// CREATE - Invite staff. The person joins only by accepting (see routes/invitations.js).
+function inviteStaff(fixedPosition) {
+  return async (req, res) => {
+    const { status, body } = await inviteToOrganization({
+      organizationId: req.user.organization_id,
+      email: req.body.email,
+      position: fixedPosition || req.body.position,
+      invitedBy: req.user.id
+    });
+    res.status(status).json(body);
+  };
+}
 
-  if (!name || !email) {
-    return res.status(400).json({ error: 'Name and email required' });
-  }
+router.post('/staff/add-therapist', authRequired, isOrgAdmin, limitInvitations, (req, res) =>
+  inviteStaff(req.body.position || 'Therapist')(req, res));
+router.post('/staff/add-psychologist', authRequired, isOrgAdmin, limitInvitations, inviteStaff('Psychologist'));
+router.post('/staff/add-educator', authRequired, isOrgAdmin, limitInvitations, inviteStaff('Special Educator'));
+router.post('/staff/add-counselor', authRequired, isOrgAdmin, limitInvitations, inviteStaff('Counselor'));
+router.post('/staff/add-member', authRequired, isOrgAdmin, limitInvitations, inviteStaff());
 
-  try {
-    const userId = await provisionStaffProfile({ name, email, orgId });
-
-    // Add to organization members
-    const { rows } = await pool.query(
-      `INSERT INTO organization_members (organization_id, user_id, position, joined_at)
-       VALUES ($1, $2, $3, NOW())
-       ON CONFLICT (organization_id, user_id) DO UPDATE SET position = EXCLUDED.position
-       RETURNING *`,
-      [orgId, userId, position || 'Therapist']
-    );
-
-    res.status(201).json({ member: rows[0], message: 'Therapist added successfully' });
-  } catch (err) {
-    console.error('Add therapist error:', err);
-    res.status(500).json({ error: 'Failed to add therapist', details: err.message });
-  }
+// READ - Invitations not yet accepted or declined
+router.get('/invitations', authRequired, isOrgAdmin, async (req, res) => {
+  const { rows } = await pool.query(
+    `SELECT id, email, position, created_at FROM organization_invitations
+     WHERE organization_id = $1 ORDER BY created_at DESC`,
+    [req.user.organization_id]
+  );
+  res.json({ invitations: rows });
 });
 
-// CREATE - Add psychologist
-router.post('/staff/add-psychologist', authRequired, isOrgAdmin, async (req, res) => {
-  const { name, email, specialization } = req.body;
-  const orgId = req.user.organization_id;
-
-  try {
-    const userId = await provisionStaffProfile({ name, email, orgId });
-
-    const { rows } = await pool.query(
-      `INSERT INTO organization_members (organization_id, user_id, position, joined_at)
-       VALUES ($1, $2, $3, NOW())
-       ON CONFLICT (organization_id, user_id) DO UPDATE SET position = EXCLUDED.position
-       RETURNING *`,
-      [orgId, userId, 'Psychologist']
-    );
-
-    res.status(201).json({ member: rows[0], message: 'Psychologist added successfully' });
-  } catch (err) {
-    console.error('Add psychologist error:', err);
-    res.status(500).json({ error: 'Failed to add psychologist' });
-  }
-});
-
-// CREATE - Add special educator
-router.post('/staff/add-educator', authRequired, isOrgAdmin, async (req, res) => {
-  const { name, email, specialization } = req.body;
-  const orgId = req.user.organization_id;
-
-  try {
-    const userId = await provisionStaffProfile({ name, email, orgId });
-
-    const { rows } = await pool.query(
-      `INSERT INTO organization_members (organization_id, user_id, position, joined_at)
-       VALUES ($1, $2, $3, NOW())
-       ON CONFLICT (organization_id, user_id) DO UPDATE SET position = EXCLUDED.position
-       RETURNING *`,
-      [orgId, userId, 'Special Educator']
-    );
-
-    res.status(201).json({ member: rows[0], message: 'Special Educator added successfully' });
-  } catch (err) {
-    console.error('Add educator error:', err);
-    res.status(500).json({ error: 'Failed to add educator' });
-  }
-});
-
-// CREATE - Add counselor
-router.post('/staff/add-counselor', authRequired, isOrgAdmin, async (req, res) => {
-  const { name, email, specialization } = req.body;
-  const orgId = req.user.organization_id;
-
-  try {
-    const userId = await provisionStaffProfile({ name, email, orgId });
-
-    const { rows } = await pool.query(
-      `INSERT INTO organization_members (organization_id, user_id, position, joined_at)
-       VALUES ($1, $2, $3, NOW())
-       ON CONFLICT (organization_id, user_id) DO UPDATE SET position = EXCLUDED.position
-       RETURNING *`,
-      [orgId, userId, 'Counselor']
-    );
-
-    res.status(201).json({ member: rows[0], message: 'Counselor added successfully' });
-  } catch (err) {
-    console.error('Add counselor error:', err);
-    res.status(500).json({ error: 'Failed to add counselor' });
-  }
-});
-
-// CREATE - Add generic staff member
-router.post('/staff/add-member', authRequired, isOrgAdmin, async (req, res) => {
-  const { name, email, position } = req.body;
-  const orgId = req.user.organization_id;
-
-  try {
-    const userId = await provisionStaffProfile({ name, email, orgId });
-
-    const { rows } = await pool.query(
-      `INSERT INTO organization_members (organization_id, user_id, position, joined_at)
-       VALUES ($1, $2, $3, NOW())
-       ON CONFLICT (organization_id, user_id) DO UPDATE SET position = EXCLUDED.position
-       RETURNING *`,
-      [orgId, userId, position]
-    );
-
-    res.status(201).json({ member: rows[0], message: 'Staff member added successfully' });
-  } catch (err) {
-    console.error('Add staff error:', err);
-    res.status(500).json({ error: 'Failed to add staff member' });
-  }
+// DELETE - Cancel an invitation
+router.delete('/invitations/:id', authRequired, isOrgAdmin, async (req, res) => {
+  const { rowCount } = await pool.query(
+    'DELETE FROM organization_invitations WHERE id = $1 AND organization_id = $2',
+    [req.params.id, req.user.organization_id]
+  );
+  if (!rowCount) return res.status(404).json({ error: 'Invitation not found' });
+  return res.json({ message: 'Invitation cancelled' });
 });
 
 // READ - Get all staff
@@ -379,9 +296,18 @@ router.delete('/staff/:id/remove', authRequired, isOrgAdmin, async (req, res) =>
 
   try {
     const { rows } = await pool.query(
-      `DELETE FROM organization_members
-       WHERE organization_id = $1 AND user_id = $2
-       RETURNING id`,
+      // Appointments booked while this person was here stay with the organization.
+      // Whatever their role is now, the link must end, or later bookings would be
+      // recorded under this organization. Its administrators stay linked.
+      `WITH removed AS (
+         DELETE FROM organization_members
+         WHERE organization_id = $1 AND user_id = $2
+         RETURNING id, user_id
+       ), unlinked AS (
+         UPDATE users SET organization_id = NULL
+         WHERE organization_id = $1 AND role <> 'organization_admin' AND id IN (SELECT user_id FROM removed)
+       )
+       SELECT id FROM removed`,
       [orgId, req.params.id]
     );
 
@@ -418,76 +344,5 @@ router.put('/staff/:id/disable', authRequired, isOrgAdmin, async (req, res) => {
     res.status(500).json({ error: 'Failed to disable account' });
   }
 });
-
-// Shared staff provisioning helper
-let roleSelectionColumnAvailable;
-
-async function hasRoleSelectionColumn() {
-  if (roleSelectionColumnAvailable !== undefined) return roleSelectionColumnAvailable;
-  const { rows } = await pool.query(`
-    SELECT EXISTS (
-      SELECT 1 FROM information_schema.columns
-      WHERE table_schema = current_schema()
-        AND table_name = 'users'
-        AND column_name = 'role_selected'
-    ) AS available
-  `);
-  roleSelectionColumnAvailable = Boolean(rows[0]?.available);
-  return roleSelectionColumnAvailable;
-}
-
-async function provisionStaffProfile({ name, email, orgId }) {
-  const roleColumnAvailable = await hasRoleSelectionColumn();
-  const existing = await pool.query(
-    'SELECT id, role, organization_id FROM users WHERE LOWER(email) = LOWER($1)',
-    [email]
-  );
-
-  if (existing.rowCount > 0) {
-    const current = existing.rows[0];
-
-    if (current.role === 'parent') {
-      const updateQuery = roleColumnAvailable
-        ? `UPDATE users SET role = 'therapist', organization_id = $1, role_selected = TRUE
-           WHERE id = $2
-           RETURNING id, role, organization_id`
-        : `UPDATE users SET role = 'therapist', organization_id = $1
-           WHERE id = $2
-           RETURNING id, role, organization_id`;
-      const { rows } = await pool.query(updateQuery, [orgId, current.id]);
-      return rows[0].id;
-    }
-
-    if (current.role === 'therapist') {
-      const updateQuery = roleColumnAvailable
-        ? `UPDATE users SET organization_id = $1, role_selected = TRUE
-           WHERE id = $2
-           RETURNING id, role, organization_id`
-        : `UPDATE users SET organization_id = $1
-           WHERE id = $2
-           RETURNING id, role, organization_id`;
-      const { rows } = await pool.query(updateQuery, [orgId, current.id]);
-      return rows[0].id;
-    }
-
-    // Preserve unrelated roles such as admin or organization_admin.
-    return current.id;
-  }
-
-  const insertQuery = roleColumnAvailable
-    ? `INSERT INTO users (name, email, role, role_selected, organization_id, avatar_url, created_at)
-       VALUES ($1, $2, 'therapist', TRUE, $3, $4, NOW())
-       RETURNING id`
-    : `INSERT INTO users (name, email, role, organization_id, avatar_url, created_at)
-       VALUES ($1, $2, 'therapist', $3, $4, NOW())
-       RETURNING id`;
-  const { rows } = await pool.query(insertQuery, [
-    name,
-    email,
-    orgId,
-    `https://i.pravatar.cc/150?u=${encodeURIComponent(email)}`
-  ]);
-  return rows[0].id;
-}
 
 module.exports = router;

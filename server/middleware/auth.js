@@ -1,8 +1,16 @@
 const pool = require('../db');
 const { getSupabaseAuthClient } = require('../lib/supabase');
+const { limitRequests } = require('../lib/rateLimits');
 const { sendWelcomeEmail } = require('../services/emailService');
 
 let roleSelectionColumnAvailable;
+
+class AccountNotLinkedError extends Error {
+  constructor() {
+    super('An Asha account already exists for this email but is not connected to this login. Please contact an Asha administrator.');
+    this.code = 'ACCOUNT_NOT_LINKED';
+  }
+}
 
 async function hasRoleSelectionColumn() {
   if (roleSelectionColumnAvailable !== undefined) return roleSelectionColumnAvailable;
@@ -22,19 +30,23 @@ async function hasRoleSelectionColumn() {
 async function getOrCreateAppUser(authUser) {
   const roleColumnAvailable = await hasRoleSelectionColumn();
   const selectState = roleColumnAvailable
-    ? `SELECT id, name, email, avatar_url, role, organization_id, role_selected
+    ? `SELECT id, name, email, avatar_url, role, organization_id, role_selected,
+              banned, deactivated_at
        FROM users WHERE supabase_uid = $1`
-    : `SELECT id, name, email, avatar_url, role, organization_id
+    : `SELECT id, name, email, avatar_url, role, organization_id,
+              banned, deactivated_at
        FROM users WHERE supabase_uid = $1`;
 
-  const { rows: linkedUsers } = await pool.query(selectState, [authUser.id]);
-  if (linkedUsers.length) {
-    const linked = linkedUsers[0];
-    if (!roleColumnAvailable) {
-      linked.role_selected = linked.role && linked.role !== 'parent';
+  const findByUid = async () => {
+    const { rows } = await pool.query(selectState, [authUser.id]);
+    if (rows.length && !roleColumnAvailable) {
+      rows[0].role_selected = rows[0].role && rows[0].role !== 'parent';
     }
-    return linked;
-  }
+    return rows[0];
+  };
+
+  const linked = await findByUid();
+  if (linked) return linked;
 
   const email = authUser.email;
   if (!email) throw new Error('Supabase account must have an email address');
@@ -42,29 +54,16 @@ async function getOrCreateAppUser(authUser) {
   const metadata = authUser.user_metadata || {};
   const name = metadata.name || metadata.full_name || email.split('@')[0];
   const avatar = metadata.avatar_url || metadata.picture || null;
-  const existing = await pool.query(
-    'SELECT id, supabase_uid, role FROM users WHERE LOWER(email) = LOWER($1)',
-    [email]
-  );
 
+  // Only supabase_uid identifies an account. A matching email proves nothing, so
+  // an existing account is never claimed here; a main administrator links it
+  // through POST /api/admin/users/:id/link-login.
+  // The UID is looked up again in case another request has just created it.
+  const existing = await pool.query('SELECT 1 FROM users WHERE LOWER(email) = LOWER($1)', [email]);
   if (existing.rowCount) {
-    if (existing.rows[0].supabase_uid && existing.rows[0].supabase_uid !== authUser.id) {
-      throw new Error('This email is already linked to another Supabase account');
-    }
-
-    const updateQuery = roleColumnAvailable
-      ? `UPDATE users SET supabase_uid = $1
-         WHERE id = $2
-         RETURNING id, name, email, avatar_url, role, organization_id, role_selected`
-      : `UPDATE users SET supabase_uid = $1
-         WHERE id = $2
-         RETURNING id, name, email, avatar_url, role, organization_id`;
-    const { rows } = await pool.query(updateQuery, [authUser.id, existing.rows[0].id]);
-    const existingUser = rows[0];
-    if (!roleColumnAvailable) {
-      existingUser.role_selected = existingUser.role && existingUser.role !== 'parent';
-    }
-    return existingUser;
+    const justCreated = await findByUid();
+    if (justCreated) return justCreated;
+    throw new AccountNotLinkedError();
   }
 
   const insertQuery = roleColumnAvailable
@@ -74,8 +73,16 @@ async function getOrCreateAppUser(authUser) {
     : `INSERT INTO users (name, email, supabase_uid, avatar_url, role, city)
        VALUES ($1, $2, $3, $4, 'parent', $5)
        RETURNING id, name, email, avatar_url, role, organization_id`;
-  const { rows } = await pool.query(insertQuery,
-    [name, email, authUser.id, avatar, metadata.city || null]);
+  let rows;
+  try {
+    ({ rows } = await pool.query(insertQuery,
+      [name, email, authUser.id, avatar, metadata.city || null]));
+  } catch (error) {
+    if (error.code !== '23505') throw error;
+    const justCreated = await findByUid();
+    if (justCreated) return justCreated;
+    throw new AccountNotLinkedError();
+  }
   const createdUser = rows[0];
   if (!roleColumnAvailable) createdUser.role_selected = false;
   sendWelcomeEmail(email, name);
@@ -94,18 +101,27 @@ async function authRequired(req, res, next) {
     if (error || !user) {
       return res.status(401).json({ error: 'Invalid or expired Supabase session' });
     }
-    const appUser = await getOrCreateAppUser(user);
+    const { banned, deactivated_at: deactivatedAt, ...appUser } = await getOrCreateAppUser(user);
+    if (banned || deactivatedAt) {
+      return res.status(403).json({
+        error: 'This account has been disabled. Please contact an Asha administrator.',
+        code: 'ACCOUNT_DISABLED'
+      });
+    }
     req.user = {
       ...appUser,
       organization_id: appUser.organization_id ?? null,
       role_selected: appUser.role_selected === true
     };
     req.supabaseUser = user;
-    next();
   } catch (error) {
+    if (error instanceof AccountNotLinkedError) {
+      return res.status(409).json({ error: error.message, code: error.code });
+    }
     console.error('Supabase auth error:', error.message);
     return res.status(503).json({ error: 'Unable to validate Supabase session' });
   }
+  return limitRequests(req, res, next);
 }
 
 async function isAuthorizedAdmin(req, res, next) {

@@ -1,6 +1,7 @@
-const router = require('express').Router();
+const router = require('../lib/router')();
 const pool = require('../db');
 const { authRequired } = require('../middleware/auth');
+const { limitPosts } = require('../lib/rateLimits');
 
 // GET /api/community/posts?category=all|behavior|schooling|therapy
 router.get('/posts', async (req, res) => {
@@ -32,14 +33,14 @@ router.get('/posts', async (req, res) => {
 });
 
 // POST /api/community/posts
-router.post('/posts', authRequired, async (req, res) => {
+router.post('/posts', authRequired, limitPosts, async (req, res) => {
   const { title, body, category } = req.body || {};
   if (!title || !body) return res.status(400).json({ error: 'title and body required' });
   const cat = ['behavior', 'schooling', 'therapy', 'general'].includes(category) ? category : 'general';
   try {
     const { rows } = await pool.query(
-      `INSERT INTO posts (user_id, title, body, category)
-       VALUES ($1,$2,$3,$4) RETURNING *`,
+      `INSERT INTO posts (user_id, title, body, content, category)
+       VALUES ($1,$2,$3,$3,$4) RETURNING *`,
       [req.user.id, title, body, cat]
     );
     res.json(rows[0]);
@@ -83,7 +84,7 @@ router.get('/posts/:id/replies', async (req, res) => {
 });
 
 // POST /api/community/posts/:id/replies
-router.post('/posts/:id/replies', authRequired, async (req, res) => {
+router.post('/posts/:id/replies', authRequired, limitPosts, async (req, res) => {
   const { body } = req.body || {};
   if (!body) return res.status(400).json({ error: 'body required' });
   const { rows } = await pool.query(

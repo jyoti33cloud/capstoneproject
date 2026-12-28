@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import api from '../api';
+import AppointmentHistory, { ChangeText } from './AppointmentHistory';
 
 export default function OrgAppointmentsManagement() {
   const [activeTab, setActiveTab] = useState('all');
@@ -48,16 +49,12 @@ export default function OrgAppointmentsManagement() {
     }
   }
 
-  async function handleViewDetails(aptId) {
-    try {
-      const { data } = await api.get(`/org-appointments/all?limit=1`);
-      const apt = data.appointments.find(a => a.id === aptId);
-      setSelectedAppointment(apt);
-      setRescheduleForm({ appointmentId: aptId, date: apt.appointment_date, start_time: apt.start_time, end_time: apt.end_time });
-      setAssignForm({ appointmentId: aptId, therapist_id: apt.therapist_id });
-    } catch (err) {
-      alert(' Failed to load appointment details');
-    }
+  function handleViewDetails(apt) {
+    setSelectedAppointment(apt);
+    setRescheduleForm({
+      appointmentId: apt.id, date: '', start_time: apt.start_time.slice(0, 5), end_time: apt.end_time.slice(0, 5)
+    });
+    setAssignForm({ appointmentId: apt.id, therapist_id: apt.therapist_id });
   }
 
   async function handleReschedule() {
@@ -67,16 +64,16 @@ export default function OrgAppointmentsManagement() {
     }
 
     try {
-      await api.put(`/org-appointments/${rescheduleForm.appointmentId}/reschedule`, {
+      const { data } = await api.put(`/org-appointments/${rescheduleForm.appointmentId}/reschedule`, {
         appointment_date: rescheduleForm.date,
         start_time: rescheduleForm.start_time,
         end_time: rescheduleForm.end_time
       });
-      alert(' Appointment rescheduled');
+      alert(data.message);
       fetchData();
       setSelectedAppointment(null);
     } catch (err) {
-      alert(' Failed to reschedule');
+      alert(' ' + (err.response?.data?.error || 'Failed to reschedule'));
     }
   }
 
@@ -87,25 +84,14 @@ export default function OrgAppointmentsManagement() {
     }
 
     try {
-      await api.put(`/org-appointments/${assignForm.appointmentId}/assign-therapist`, {
+      const { data } = await api.put(`/org-appointments/${assignForm.appointmentId}/assign-therapist`, {
         therapist_id: assignForm.therapist_id
       });
-      alert(' Therapist assigned');
+      alert(data.message);
       fetchData();
       setSelectedAppointment(null);
     } catch (err) {
-      alert(' Failed to assign therapist');
-    }
-  }
-
-  async function handleMarkCompleted(aptId) {
-    try {
-      await api.put(`/org-appointments/${aptId}/mark-completed`);
-      alert(' Marked completed');
-      fetchData();
-      setSelectedAppointment(null);
-    } catch (err) {
-      alert(' Failed to update');
+      alert(' ' + (err.response?.data?.error || 'Failed to assign therapist'));
     }
   }
 
@@ -123,22 +109,12 @@ export default function OrgAppointmentsManagement() {
       setCancelForm({ appointmentId: '', reason: '' });
       setSelectedAppointment(null);
     } catch (err) {
-      alert(' Failed to cancel');
+      alert(' ' + (err.response?.data?.error || 'Failed to cancel'));
     }
   }
 
-  async function handleDeleteAppointment(aptId) {
-    if (!window.confirm(' Delete appointment permanently?')) return;
-
-    try {
-      await api.delete(`/org-appointments/${aptId}`);
-      alert(' Appointment deleted');
-      fetchData();
-      setSelectedAppointment(null);
-    } catch (err) {
-      alert(' Failed to delete');
-    }
-  }
+  // Only the therapist marks a session completed; afterwards nothing can be changed.
+  const isOpen = selectedAppointment && !['completed', 'cancelled'].includes(selectedAppointment.status);
 
   return (
     <div className="space-y-6">
@@ -199,10 +175,11 @@ export default function OrgAppointmentsManagement() {
                       }`}>
                         {apt.status}
                       </span>
+                      {apt.pending_change && <p className="text-xs text-amber-700 mt-1">Change waiting for the parent</p>}
                     </td>
                     <td className="px-6 py-3 text-sm">
                       <button
-                        onClick={() => handleViewDetails(apt.id)}
+                        onClick={() => handleViewDetails(apt)}
                         className="px-3 py-1 bg-blue-500 text-white text-xs rounded hover:bg-blue-600"
                       >
                         View
@@ -267,9 +244,10 @@ export default function OrgAppointmentsManagement() {
               <h3 className="text-xl font-bold text-slate-900">Appointment Details</h3>
               <button
                 onClick={() => setSelectedAppointment(null)}
+                aria-label="Close"
                 className="text-2xl text-slate-400 hover:text-slate-600"
               >
-                
+                ×
               </button>
             </div>
 
@@ -280,8 +258,22 @@ export default function OrgAppointmentsManagement() {
               <p><span className="font-semibold">Date:</span> {new Date(selectedAppointment.appointment_date).toLocaleDateString()}</p>
               <p><span className="font-semibold">Time:</span> {selectedAppointment.start_time || ''}</p>
               <p><span className="font-semibold">Status:</span> {selectedAppointment.status}</p>
+              {selectedAppointment.cancellation_reason && (
+                <p><span className="font-semibold">Reason:</span> {selectedAppointment.cancellation_reason}</p>
+              )}
+              <AppointmentHistory key={selectedAppointment.id} id={selectedAppointment.id} />
             </div>
 
+            {selectedAppointment.pending_change && (
+              <p className="bg-amber-50 border border-amber-200 p-4 rounded-lg text-sm">
+                Waiting for the parent's approval:<br /><ChangeText change={selectedAppointment.pending_change} />
+              </p>
+            )}
+
+            {isOpen && <>
+            <p className="text-sm text-slate-600">
+              Changes are sent to the parent and take effect only when they approve. A new proposal replaces the one before it.
+            </p>
             {/* Assign Therapist */}
             <div className="space-y-2">
               <label className="block text-sm font-medium text-slate-700">Change Therapist</label>
@@ -299,7 +291,7 @@ export default function OrgAppointmentsManagement() {
                 onClick={handleAssignTherapist}
                 className="w-full px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700"
               >
-                Assign Therapist
+                Propose therapist
               </button>
             </div>
 
@@ -331,22 +323,14 @@ export default function OrgAppointmentsManagement() {
                 onClick={handleReschedule}
                 className="w-full px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700"
               >
-                Reschedule
+                Propose new time
               </button>
             </div>
+            </>}
 
             {/* Actions */}
             <div className="flex gap-2 flex-wrap">
-              {selectedAppointment.status !== 'completed' && (
-                <button
-                  onClick={() => handleMarkCompleted(selectedAppointment.id)}
-                  className="flex-1 px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 text-sm"
-                >
-                   Mark Completed
-                </button>
-              )}
-
-              {selectedAppointment.status !== 'cancelled' && (
+              {isOpen && (
                 <button
                   onClick={() => setCancelForm({ ...cancelForm, appointmentId: selectedAppointment.id })}
                   className="flex-1 px-4 py-2 bg-orange-600 text-white rounded-lg hover:bg-orange-700 text-sm"
@@ -354,13 +338,6 @@ export default function OrgAppointmentsManagement() {
                    Cancel
                 </button>
               )}
-
-              <button
-                onClick={() => handleDeleteAppointment(selectedAppointment.id)}
-                className="flex-1 px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 text-sm"
-              >
-                 Delete
-              </button>
             </div>
           </div>
         </div>

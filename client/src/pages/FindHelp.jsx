@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Search, MapPin, CalendarDays, Star } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import Layout from '../components/Layout';
+import RegisteredTherapistsLink from '../components/RegisteredTherapistsLink';
 import { useLang } from '../context/LangContext';
 import api from '../api';
 
@@ -36,6 +37,7 @@ export default function FindHelp() {
 
   return (
     <Layout>
+      <RegisteredTherapistsLink />
       <div className="relative mb-5">
         <Search size={20} className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" />
         <input
