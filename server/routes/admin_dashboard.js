@@ -110,6 +110,21 @@ router.get('/appointments-by-status', authRequired, isAdmin, async (req, res) =>
   }
 });
 
+// GET /api/admin/dashboard/monthly - New records in each of the last six months, Nepal time
+router.get('/monthly', authRequired, isAdmin, async (_req, res) => {
+  const perMonth = (table) => `(SELECT COUNT(*)::int FROM ${table} x
+    WHERE DATE_TRUNC('month', x.created_at AT TIME ZONE 'Asia/Kathmandu') = m.month)`;
+  const { rows } = await pool.query(
+    `SELECT TO_CHAR(m.month, 'YYYY-MM') AS month, ${perMonth('users')} AS users, ${perMonth('appointment_slots')} AS therapist_bookings,
+            ${perMonth('appointments')} AS specialist_bookings, ${perMonth('posts')} AS posts
+     FROM GENERATE_SERIES(
+       DATE_TRUNC('month', NOW() AT TIME ZONE 'Asia/Kathmandu') - INTERVAL '5 months',
+       DATE_TRUNC('month', NOW() AT TIME ZONE 'Asia/Kathmandu'), INTERVAL '1 month') AS m(month)
+     ORDER BY m.month`
+  );
+  res.json({ months: rows });
+});
+
 // GET /api/admin/dashboard/recent-activities - Get recent activities with filters
 router.get('/recent-activities', authRequired, isAdmin, async (req, res) => {
   const { action_type } = req.query;

@@ -1,10 +1,11 @@
 const router = require('../lib/router')();
 const pool = require('../db');
 const { authRequired } = require('../middleware/auth');
+const { requireBookingsOpen } = require('../lib/settings');
 const { sendAppointmentReminder } = require('../services/emailService');
 
 // POST /api/appointments
-router.post('/', authRequired, async (req, res) => {
+router.post('/', authRequired, requireBookingsOpen, async (req, res) => {
   const { specialist_id, appointment_date, appointment_time } = req.body || {};
   if (!specialist_id || !appointment_date || !appointment_time) {
     return res.status(400).json({ error: 'specialist_id, appointment_date and appointment_time are required' });

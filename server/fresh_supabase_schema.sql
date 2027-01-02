@@ -461,6 +461,13 @@ CREATE TABLE admin_activity (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE platform_settings (
+  key VARCHAR(50) PRIMARY KEY,
+  value JSONB NOT NULL,
+  updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 -- Legacy comments API compatibility is implemented by a direct view over replies.
 -- Moderation and deletion operations target replies directly.
 
@@ -560,6 +567,7 @@ ALTER TABLE deleted_content ENABLE ROW LEVEL SECURITY;
 ALTER TABLE admin_activity ENABLE ROW LEVEL SECURITY;
 ALTER TABLE document_file_cleanup ENABLE ROW LEVEL SECURITY;
 ALTER TABLE organization_invitations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE platform_settings ENABLE ROW LEVEL SECURITY;
 
 REVOKE ALL ON TABLE organizations, users, organization_members, specialists,
   appointments, posts, post_likes, replies, routine_logs,
@@ -568,7 +576,7 @@ REVOKE ALL ON TABLE organizations, users, organization_members, specialists,
   organization_details, appointment_slots, progress_notes, messages,
   verification_documents, community_reports, resources, audit_logs, events,
   event_registrations, admin_users, deleted_content, admin_activity, document_file_cleanup,
-  organization_invitations
+  organization_invitations, platform_settings
 FROM anon, authenticated;
 
 REVOKE ALL ON TABLE comments FROM anon, authenticated;
@@ -585,7 +593,7 @@ GRANT ALL PRIVILEGES ON TABLE organizations, users, organization_members, specia
   organization_details, appointment_slots, progress_notes, messages,
   verification_documents, community_reports, resources, audit_logs, events,
   event_registrations, admin_users, deleted_content, admin_activity, document_file_cleanup,
-  organization_invitations
+  organization_invitations, platform_settings
 TO postgres;
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE organizations, users, organization_members, specialists,
@@ -595,7 +603,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE organizations, users, organization
   organization_details, appointment_slots, progress_notes, messages,
   verification_documents, community_reports, resources, audit_logs, events,
   event_registrations, admin_users, deleted_content, admin_activity, document_file_cleanup,
-  organization_invitations
+  organization_invitations, platform_settings
 TO asha_backend;
 
 GRANT SELECT ON TABLE comments TO postgres;
@@ -624,7 +632,8 @@ DECLARE
     'organization_details', 'appointment_slots', 'progress_notes', 'messages',
     'verification_documents', 'community_reports', 'resources', 'audit_logs',
     'events', 'event_registrations', 'admin_users', 'deleted_content',
-    'admin_activity', 'document_file_cleanup', 'organization_invitations'
+    'admin_activity', 'document_file_cleanup', 'organization_invitations',
+    'platform_settings'
   ];
 BEGIN
   IF NOT EXISTS (

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { CircleUserRound, Heart, MessageCircle, CornerUpLeft, PlusCircle, X } from 'lucide-react';
+import { CircleUserRound, Heart, MessageCircle, CornerUpLeft, Flag, PlusCircle, X } from 'lucide-react';
 import Layout from '../components/Layout';
+import ReportPostModal from '../components/ReportPostModal';
 import { useLang } from '../context/LangContext';
 import api from '../api';
 import { avatarSrc } from '../utils/avatar';
@@ -10,6 +11,7 @@ export default function Community() {
   const [posts, setPosts] = useState([]);
   const [filter, setFilter] = useState('all');
   const [showModal, setShowModal] = useState(false);
+  const [reporting, setReporting] = useState(null);
   const [loading, setLoading] = useState(true);
 
   async function load() {
@@ -85,12 +87,15 @@ export default function Community() {
               {p.author_avatar
                 ? <img src={avatarSrc(p.author_avatar)} alt="" className="w-10 h-10 rounded-full object-cover" />
                 : <CircleUserRound size={40} strokeWidth={1.2} className="text-slate-400" />}
-              <div>
+              <div className="flex-1 min-w-0">
                 <p className="font-semibold text-slate-900">{p.author_name}</p>
                 <p className="text-xs text-slate-500">
                   {timeAgo(p.created_at, lang)} • {p.author_city || '—'}
                 </p>
               </div>
+              <button onClick={() => setReporting(p)} aria-label={t('report_post')} title={t('report_post')} className="p-2 text-slate-400 hover:text-rose-600 flex-none">
+                <Flag size={18} />
+              </button>
             </header>
 
             <h3 className="text-lg font-bold text-brand-600 leading-snug mb-2">{p.title}</h3>
@@ -126,6 +131,7 @@ export default function Community() {
       </div>
 
       {showModal && <NewPostModal onClose={() => setShowModal(false)} onCreated={load} />}
+      {reporting && <ReportPostModal post={reporting} onClose={() => setReporting(null)} />}
     </Layout>
   );
 }
@@ -134,14 +140,18 @@ function NewPostModal({ onClose, onCreated }) {
   const { t } = useLang();
   const [form, setForm] = useState({ title: '', body: '', category: 'general' });
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
 
   async function submit(e) {
     e.preventDefault();
     setSaving(true);
+    setError('');
     try {
       await api.post('/community/posts', form);
       onCreated();
       onClose();
+    } catch (err) {
+      setError(err.response?.data?.error || t('could_not_send'));
     } finally {
       setSaving(false);
     }
@@ -182,6 +192,7 @@ function NewPostModal({ onClose, onCreated }) {
             <option value="schooling">Schooling</option>
             <option value="therapy">Therapy</option>
           </select>
+          {error && <p role="alert" className="text-rose-600 text-sm">{error}</p>}
           <button
             disabled={saving}
             className="w-full bg-brand-700 hover:bg-brand-800 text-white rounded-xl py-3 font-semibold disabled:opacity-60"

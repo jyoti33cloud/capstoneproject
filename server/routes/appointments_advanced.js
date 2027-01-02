@@ -3,6 +3,7 @@ const pool = require('../db');
 const { authRequired } = require('../middleware/auth');
 const booking = require('../lib/booking');
 const { limitBookings } = require('../lib/rateLimits');
+const { requireBookingsOpen } = require('../lib/settings');
 
 // Whether this user is the parent or the therapist of an appointment.
 async function sideOf(user, id) {
@@ -13,7 +14,7 @@ async function sideOf(user, id) {
 }
 
 // POST /api/appointments/request - Request appointment with therapist
-router.post('/request', authRequired, limitBookings, booking.respond('Failed to request appointment', async (req) => {
+router.post('/request', authRequired, requireBookingsOpen, limitBookings, booking.respond('Failed to request appointment', async (req) => {
   if (req.user.role !== 'parent') {
     throw new booking.BookingError(403, 'Only parents can request appointments');
   }
