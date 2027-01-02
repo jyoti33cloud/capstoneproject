@@ -809,6 +809,11 @@ export default function TherapistVerificationManagement() {
               {review && (
                 <div className="bg-slate-50 p-4 rounded-lg space-y-3 text-sm">
                   <p>Approving confirms what is listed here. Parents will see it.</p>
+                  {!review.profile && (
+                    <p className="text-orange-800">
+                      This therapist has not filled in My Profile yet. If they add specializations or experience after you approve them, you will have to approve them again.
+                    </p>
+                  )}
                   <p><strong>Specializations:</strong> {review.profile?.specializations || 'None'}</p>
                   <p><strong>Years of experience:</strong> {review.profile?.years_experience ?? 0}</p>
                   <p><strong>Qualifications:</strong> {review.qualifications.length || 'None'}</p>

@@ -131,6 +131,10 @@ router.put('/therapist-verification/:id/approve', authRequired, isAdmin, require
   // What the administrator was looking at, so that nothing added meanwhile is approved unseen.
   const { qualification_id: seenId, specializations, years_experience: years } = req.body?.seen || {};
   try {
+    // A therapist who has not saved "My Profile" has no profile row yet.
+    await pool.query(
+      `INSERT INTO therapist_profiles (user_id) SELECT id FROM users WHERE id = $1 AND role = 'therapist'
+       ON CONFLICT (user_id) DO NOTHING`, [req.params.id]);
     // Clear any earlier rejection or revocation; audit_logs keeps that history.
     const { rows } = await pool.query(
       `UPDATE therapist_profiles

@@ -329,6 +329,9 @@ function ProfileTab() {
   );
 }
 
+// A date without a time, which the server sends as midnight UTC.
+const showDay = (date) => new Date(date).toLocaleDateString(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
+
 function QualificationsTab() {
   const [qualifications, setQualifications] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -459,8 +462,8 @@ function QualCard({ qual, onDelete }) {
           {!qual.reviewed && <p className="text-sm text-amber-700 mt-1">Not shown to parents until an administrator has reviewed it</p>}
           <p className="text-sm text-slate-600 mt-2">Organization: {qual.issuing_organization}</p>
           <p className="text-sm text-slate-600">Type: <span className="font-semibold">{qual.qualification_type}</span></p>
-          {qual.issue_date && <p className="text-sm text-slate-600">Issued: {qual.issue_date}</p>}
-          {qual.expiry_date && <p className="text-sm text-slate-600">Expires: {qual.expiry_date}</p>}
+          {qual.issue_date && <p className="text-sm text-slate-600">Issued: {showDay(qual.issue_date)}</p>}
+          {qual.expiry_date && <p className="text-sm text-slate-600">Expires: {showDay(qual.expiry_date)}</p>}
         </div>
         <button
           onClick={() => onDelete(qual.id)}
