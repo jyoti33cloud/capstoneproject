@@ -122,12 +122,13 @@ export default function Profile() {
             />
             <div className="flex-1 min-w-0">
               <p className="font-semibold text-slate-900 truncate">{a.specialist_name}</p>
-              <p className="text-xs text-slate-500 truncate">{a.specialty}</p>
+              <p className="text-xs text-slate-500">{[a.specialty, a.location].filter(Boolean).join(' · ')}</p>
               <p className="text-sm text-brand-600 font-medium mt-1">
                 {new Date(a.appointment_date).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}
                 {' · '}
                 {a.appointment_time}
               </p>
+              <p className="text-xs text-slate-500 mt-1">{['confirmed', 'completed', 'cancelled'].includes(a.status) ? t(`status_${a.status}`) : a.status}</p>
             </div>
             <button
               onClick={() => cancelAppt(a.id)}

@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { Link, useParams, useNavigate } from 'react-router-dom';
 import { UserSearch, CalendarDays, Clock, CheckCircle2, Check } from 'lucide-react';
 import Layout from '../components/Layout';
 import RegisteredTherapistsLink from '../components/RegisteredTherapistsLink';
 import { useLang } from '../context/LangContext';
 import api from '../api';
+import { TherapistHeading } from './Therapists';
 
 const TIME_SLOTS = ['09:00 AM', '10:30 AM', '01:00 PM', '03:30 PM'];
 
@@ -32,15 +33,26 @@ export default function BookAppointment() {
   const [selectedTime, setSelectedTime] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [success, setSuccess] = useState(false);
+  const [therapists, setTherapists] = useState([]); // Offered when the directory has no specialists
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
 
   const days = useMemo(() => nextDays(4), []);
 
   useEffect(() => {
-    api.get('/specialists', { params: { type: 'specialist' } })
-      .then((r) => {
-        setSpecialists(r.data);
-        if (!selectedId && r.data.length) setSelectedId(r.data[0].id);
-      });
+    async function load() {
+      try {
+        const { data } = await api.get('/specialists', { params: { type: 'specialist' } });
+        setSpecialists(data);
+        if (!selectedId && data.length) setSelectedId(data[0].id);
+        if (!selectedId && !data.length) setTherapists((await api.get('/therapists/directory')).data.therapists);
+      } catch {
+        setError(t('could_not_load'));
+      } finally {
+        setLoading(false);
+      }
+    }
+    load();
     setSelectedDate(days[1] || days[0]);
     setSelectedTime(TIME_SLOTS[1]);
   }, []); // eslint-disable-line
@@ -48,8 +60,9 @@ export default function BookAppointment() {
   async function confirm() {
     if (!selectedId || !selectedDate || !selectedTime) return;
     setSubmitting(true);
+    setError('');
     try {
-      const isoDate = selectedDate.toISOString().slice(0, 10);
+      const isoDate = selectedDate.toLocaleDateString('en-CA');
       await api.post('/appointments', {
         specialist_id: selectedId,
         appointment_date: isoDate,
@@ -57,6 +70,8 @@ export default function BookAppointment() {
       });
       setSuccess(true);
       setTimeout(() => navigate('/profile'), 1500);
+    } catch (err) {
+      setError(err.response?.data?.error || t('could_not_send'));
     } finally {
       setSubmitting(false);
     }
@@ -69,7 +84,33 @@ export default function BookAppointment() {
         <p className="text-slate-600 text-sm mt-1">{t('book_session_sub')}</p>
       </div>
 
+      <Link to="/profile" className="block text-center font-semibold text-brand-600 hover:underline mb-5">{t('see_my_appointments')}</Link>
+
       <RegisteredTherapistsLink />
+
+      {loading && <p className="text-center text-slate-400 py-8">{t('loading')}</p>}
+      {error && <p role="alert" className="text-center text-rose-600 mb-4">{error}</p>}
+
+      {!loading && !selectedId && (
+        <div className="space-y-4">
+          {!error && therapists.length === 0 && (
+            <p className="text-center text-slate-600 bg-white rounded-2xl p-8 shadow-card">{t('nobody_to_book')}</p>
+          )}
+          {therapists.map((person) => (
+            <article key={person.id} className="bg-white rounded-2xl p-4 shadow-card">
+              <TherapistHeading therapist={person} />
+              <button
+                onClick={() => navigate(`/therapists/${person.id}`)}
+                className="w-full mt-4 bg-brand-700 hover:bg-brand-800 text-white rounded-xl py-3 font-semibold transition"
+              >
+                {t('view_and_book')}
+              </button>
+            </article>
+          ))}
+        </div>
+      )}
+
+      {!loading && selectedId && (<>
 
       <section className="mb-6">
         <h2 className="flex items-center gap-2 text-green-700 font-semibold mb-3">
@@ -168,6 +209,7 @@ export default function BookAppointment() {
         <span>{t('confirm')} / <span className="np">पक्का गर्नुहोस्</span></span>
       </button>
       <p className="text-center text-xs text-slate-500 mt-3 italic">{t('reminder_note')}</p>
+      </>)}
 
       {success && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">

@@ -28,7 +28,7 @@ FROM (
     ('organization_details'), ('appointment_slots'), ('progress_notes'), ('messages'),
     ('verification_documents'), ('community_reports'), ('resources'), ('audit_logs'),
     ('events'), ('event_registrations'), ('admin_users'), ('deleted_content'),
-    ('admin_activity'), ('document_file_cleanup'), ('organization_invitations')
+    ('admin_activity'), ('document_file_cleanup'), ('organization_invitations'), ('platform_settings')
 ) AS required(tablename);
 
 -- Always returns one row; expected: exists = true, is_view = true, security_invoker = true.
@@ -54,7 +54,7 @@ FROM pg_roles
 WHERE rolname = 'asha_backend';
 
 -- Expected: violation_count = 0 for anon and authenticated.
--- Covers the 30 application tables and the comments view.
+-- Covers the 31 application tables and the comments view.
 SELECT
   r.role_name,
   COUNT(*) FILTER (
@@ -75,14 +75,14 @@ CROSS JOIN (
     ('organization_details'), ('appointment_slots'), ('progress_notes'), ('messages'),
     ('verification_documents'), ('community_reports'), ('resources'), ('audit_logs'),
     ('events'), ('event_registrations'), ('admin_users'), ('deleted_content'),
-    ('admin_activity'), ('document_file_cleanup'), ('organization_invitations'), ('comments')
+    ('admin_activity'), ('document_file_cleanup'), ('organization_invitations'), ('platform_settings'), ('comments')
 ) AS o(object_name)
 WHERE to_regclass(format('public.%I', o.object_name)) IS NOT NULL
 GROUP BY r.role_name
 ORDER BY r.role_name;
 
 -- Required SERIAL sequences for the 29 tables that have one
--- (document_file_cleanup uses storage_path as its key).
+-- (document_file_cleanup and platform_settings have a text key).
 -- Expected per row: sequence_exists, backend_usage, backend_select and backend_update = true;
 -- anon_any and authenticated_any = false.
 SELECT
@@ -146,7 +146,7 @@ WHERE relkind = 'r'
     'organization_details', 'appointment_slots', 'progress_notes', 'messages',
     'verification_documents', 'community_reports', 'resources', 'audit_logs',
     'events', 'event_registrations', 'admin_users', 'deleted_content', 'admin_activity',
-    'document_file_cleanup', 'organization_invitations'
+    'document_file_cleanup', 'organization_invitations', 'platform_settings'
   )
 ORDER BY relname;
 
@@ -178,7 +178,7 @@ FROM (
       ('organization_details'), ('appointment_slots'), ('progress_notes'), ('messages'),
       ('verification_documents'), ('community_reports'), ('resources'), ('audit_logs'),
       ('events'), ('event_registrations'), ('admin_users'), ('deleted_content'),
-      ('admin_activity'), ('document_file_cleanup'), ('organization_invitations')
+      ('admin_activity'), ('document_file_cleanup'), ('organization_invitations'), ('platform_settings')
   ) AS required(tablename)
 ) AS required_objects
 ORDER BY table_name;

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Brain, MessageSquare, SmilePlus, UtensilsCrossed, MessageSquareText } from 'lucide-react';
 import Layout from '../components/Layout';
 import LearningModal from '../components/LearningModal';
+import ResourceList from '../components/ResourceList';
 import { useLang } from '../context/LangContext';
 
 const categories = [
@@ -71,6 +72,8 @@ export default function Learn() {
           })}
         </ol>
       </div>
+
+      <ResourceList />
     </Layout>
   );
 }

@@ -94,6 +94,8 @@ app.use('/api/profile', require('./routes/profile'));
 app.use('/api/specialists', require('./routes/specialists'));
 app.use('/api/appointments', require('./routes/appointments'));
 app.use('/api/community', require('./routes/community'));
+app.use('/api/resources', require('./routes/resources'));
+app.use('/api/settings', require('./routes/settings'));
 app.use('/api/routine', require('./routes/routine'));
 app.use('/api/disability-checklist', require('./routes/disability-checklist'));
 
@@ -101,6 +103,7 @@ app.use('/api/disability-checklist', require('./routes/disability-checklist'));
 app.use('/api/admin', require('./routes/admin'));
 app.use('/api/admin', require('./routes/admin_advanced'));
 app.use('/api/admin/dashboard', require('./routes/admin_dashboard'));
+app.use('/api/admin/content', require('./routes/admin_content'));
 app.use('/api/admin/users', require('./routes/admin_users'));
 app.use('/api/admin/therapist-verification', require('./routes/admin_therapist_verification'));
 app.use('/api/admin/organization-verification', require('./routes/admin_organization_verification'));

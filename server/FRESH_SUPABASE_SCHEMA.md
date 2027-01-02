@@ -13,7 +13,7 @@ This document accompanies `fresh_supabase_schema.sql`. It is a design for a new 
 
 ## Table inventory
 
-The schema contains 30 physical application tables plus one read-only `comments` compatibility view.
+The schema contains 31 physical application tables plus one read-only `comments` compatibility view.
 
 1. `organizations`
 2. `users`
@@ -45,6 +45,7 @@ The schema contains 30 physical application tables plus one read-only `comments`
 28. `admin_activity`
 29. `document_file_cleanup`
 30. `organization_invitations`
+31. `platform_settings`
 
 ## Table-by-table details
 
@@ -397,7 +398,7 @@ Future Supabase browser access should use narrowly scoped policies based on `aut
 
 For a fresh database, use the consolidated file rather than running all existing migrations sequentially.
 
-A database created from an earlier version of `fresh_supabase_schema.sql` needs `migrations/007_therapist_messages_notes_columns.sql`. Run it once in the Supabase SQL Editor as `postgres`, before deploying the matching backend, then run `database/verify_fresh_database.sql`. It adds columns to `therapist_profiles`, `messages` and `progress_notes`, and is safe to re-run. Then run `migrations/008_therapist_document_requests.sql` the same way; it adds the document request columns to `therapist_profiles`. Then run `migrations/009_private_verification_documents.sql`, which adds private file storage and sets its own grants and RLS policy. Then run `migrations/010_account_and_organization_security.sql`, which adds `users.deactivated_at` and `organization_invitations`; without it the backend refuses every login. Then run `migrations/011_appointment_organization.sql`, which records the organization of every appointment; run `database/preview_appointment_organizations.sql` before it and `database/review_appointment_organizations.sql` after it. Existing grants and RLS policies cover the new columns, so no permission changes are needed.
+A database created from an earlier version of `fresh_supabase_schema.sql` needs `migrations/007_therapist_messages_notes_columns.sql`. Run it once in the Supabase SQL Editor as `postgres`, before deploying the matching backend, then run `database/verify_fresh_database.sql`. It adds columns to `therapist_profiles`, `messages` and `progress_notes`, and is safe to re-run. Then run `migrations/008_therapist_document_requests.sql` the same way; it adds the document request columns to `therapist_profiles`. Then run `migrations/009_private_verification_documents.sql`, which adds private file storage and sets its own grants and RLS policy. Then run `migrations/010_account_and_organization_security.sql`, which adds `users.deactivated_at` and `organization_invitations`; without it the backend refuses every login. Then run `migrations/011_appointment_organization.sql`, which records the organization of every appointment; run `database/preview_appointment_organizations.sql` before it and `database/review_appointment_organizations.sql` after it. Then run `migrations/012_platform_settings.sql`, which adds the `platform_settings` table with its own grants and RLS policy; until then the backend uses default settings. Existing grants and RLS policies cover the new columns, so no permission changes are needed.
 
 Recommended code changes:
 
@@ -457,7 +458,7 @@ UPDATE users SET supabase_uid = 'USER-UID' WHERE id = 0 /* account id */ AND sup
 
 After schema execution, verify:
 
-- All 30 physical tables and the `comments` compatibility view exist.
+- All 31 physical tables and the `comments` compatibility view exist.
 - No existing rows or destructive SQL were used.
 - RLS is enabled on every physical table.
 - `anon` and `authenticated` have no table, view or sequence privileges, and no default privileges for future objects in `public`.
@@ -492,7 +493,7 @@ Use `asha_backend` for normal Render application connections. It must be `NOSUPE
 The role receives:
 
 - `USAGE` on `public`.
-- `SELECT`, `INSERT`, `UPDATE`, and `DELETE` on all 30 application tables.
+- `SELECT`, `INSERT`, `UPDATE`, and `DELETE` on all 31 application tables.
 - `SELECT` on the `comments` compatibility view.
 - `USAGE`, `SELECT`, and `UPDATE` on public sequences.
 - Server-only RLS policies for application tables.
@@ -536,6 +537,6 @@ Do not use the Supabase service-role key as a PostgreSQL password or browser cre
 
 Startup fails with a clear error if both variables are set, the file cannot be read, or the value is not a PEM certificate. A warning is logged if a Supabase host is used without a CA certificate. Local hosts (`localhost`, `127.0.0.1`, `::1`) connect without SSL, as before.
 
-Do not run `schema.sql`, `scripts/initDb.js`, migrations `001` to `006`, or seed scripts against the fresh database. Migrations `007` to `011` are the exceptions for databases created before their columns were added to `fresh_supabase_schema.sql`.
+Do not run `schema.sql`, `scripts/initDb.js`, migrations `001` to `006`, or seed scripts against the fresh database. Migrations `007` to `012` are the exceptions for databases created before their columns were added to `fresh_supabase_schema.sql`.
 
 The older psql-only role script remains a local alternative and should not be pasted into Supabase SQL Editor.

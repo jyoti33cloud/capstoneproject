@@ -5,6 +5,10 @@ import AdminDashboardOverview from '../../components/AdminDashboardOverview';
 import UserManagement from '../../components/UserManagement';
 import TherapistVerificationManagement from '../../components/TherapistVerificationManagement';
 import OrganizationVerificationManagement from '../../components/OrganizationVerificationManagement';
+import AdminModeration from '../../components/AdminModeration';
+import AdminResources from '../../components/AdminResources';
+import AdminAnalytics from '../../components/AdminAnalytics';
+import AdminSettings from '../../components/AdminSettings';
 
 export default function AdminDashboard() {
   const { user, logout } = useAuth();
@@ -97,15 +101,15 @@ export default function AdminDashboard() {
         )}
 
         {activeTab === 'moderation' && (
-          <ModerationTab />
+          <AdminModeration />
         )}
 
         {activeTab === 'resources' && (
-          <ResourcesTab />
+          <AdminResources />
         )}
 
         {activeTab === 'analytics' && (
-          <AnalyticsTab />
+          <AdminAnalytics />
         )}
 
         {activeTab === 'audit' && (
@@ -113,7 +117,7 @@ export default function AdminDashboard() {
         )}
 
         {activeTab === 'settings' && (
-          <SettingsTab />
+          <AdminSettings />
         )}
       </main>
     </div>
@@ -332,49 +336,9 @@ function TherapistVerificationTab() {
   );
 }
 
-function OrgVerificationTab() {
-  return (
-    <div>
-      <h2 className="text-xl font-bold text-slate-900 mb-6">Organization Verification</h2>
-      <div className="bg-blue-50 rounded-2xl p-6 border border-blue-200">
-        <p className="text-blue-900"> Organization verification management coming soon...</p>
-      </div>
-    </div>
-  );
-}
 
-function ModerationTab() {
-  return (
-    <div>
-      <h2 className="text-xl font-bold text-slate-900 mb-6">Content Moderation</h2>
-      <div className="bg-orange-50 rounded-2xl p-6 border border-orange-200">
-        <p className="text-orange-900"> Moderation dashboard coming soon...</p>
-      </div>
-    </div>
-  );
-}
 
-function ResourcesTab() {
-  return (
-    <div>
-      <h2 className="text-xl font-bold text-slate-900 mb-6">Resource Management</h2>
-      <div className="bg-green-50 rounded-2xl p-6 border border-green-200">
-        <p className="text-green-900"> Resource library coming soon...</p>
-      </div>
-    </div>
-  );
-}
 
-function AnalyticsTab() {
-  return (
-    <div>
-      <h2 className="text-xl font-bold text-slate-900 mb-6">Analytics & Reports</h2>
-      <div className="bg-purple-50 rounded-2xl p-6 border border-purple-200">
-        <p className="text-purple-900"> Detailed analytics coming soon...</p>
-      </div>
-    </div>
-  );
-}
 
 function AuditLogsTab() {
   const [logs, setLogs] = useState([]);
@@ -419,17 +383,6 @@ function AuditLogsTab() {
           ))}
         </div>
       )}
-    </div>
-  );
-}
-
-function SettingsTab() {
-  return (
-    <div>
-      <h2 className="text-xl font-bold text-slate-900 mb-6">System Settings</h2>
-      <div className="bg-indigo-50 rounded-2xl p-6 border border-indigo-200">
-        <p className="text-indigo-900"> System configuration coming soon...</p>
-      </div>
     </div>
   );
 }
