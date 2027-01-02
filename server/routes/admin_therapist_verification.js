@@ -95,7 +95,7 @@ router.get('/applications', authRequired, isAdmin, requireTherapistVerifier, asy
     const params = ['therapist'];
 
     if (status !== 'all') {
-      query += ` AND tp.verification_status = $${params.length + 1}`;
+      query += ` AND COALESCE(tp.verification_status, 'pending') = $${params.length + 1}`;
       params.push(status);
     }
 
@@ -118,7 +118,7 @@ router.get('/applications', authRequired, isAdmin, requireTherapistVerifier, asy
     const countParams = ['therapist'];
 
     if (status !== 'all') {
-      countQuery += ` AND tp.verification_status = $${countParams.length + 1}`;
+      countQuery += ` AND COALESCE(tp.verification_status, 'pending') = $${countParams.length + 1}`;
       countParams.push(status);
     }
 
@@ -131,11 +131,11 @@ router.get('/applications', authRequired, isAdmin, requireTherapistVerifier, asy
 
     // Number of therapists in each status, for the filter buttons
     const statusCounts = await pool.query(
-      `SELECT tp.verification_status AS status, COUNT(*)::int AS count
+      `SELECT COALESCE(tp.verification_status, 'pending') AS status, COUNT(*)::int AS count
        FROM users u
-       JOIN therapist_profiles tp ON u.id = tp.user_id
+       LEFT JOIN therapist_profiles tp ON u.id = tp.user_id
        WHERE u.role = 'therapist' AND ($1::text IS NULL OR u.name ILIKE $1 OR u.email ILIKE $1)
-       GROUP BY tp.verification_status`,
+       GROUP BY 1`,
       [search ? `%${search}%` : null]
     );
 
